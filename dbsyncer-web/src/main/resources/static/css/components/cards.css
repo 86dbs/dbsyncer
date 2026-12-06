@@ -153,12 +153,13 @@
   border: 1px solid var(--border-primary);
   border-radius: 8px;
   padding: 8px 12px;
-  background: #fff;
+  background: var(--bg-primary);
+  color: var(--text-primary);
 }
 
 /* ========== 进度条卡片 ========== */
 .progress-card {
-  background: #fff;
+  background: var(--bg-primary);
   border-radius: 8px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
   transition: all 0.3s ease;
@@ -210,7 +211,7 @@
 
 .progress-bar {
   height: 8px;
-  background: #f0f0f0;
+  background: var(--bg-quaternary);
   border-radius: 4px;
   overflow: hidden;
   margin-bottom: 8px;

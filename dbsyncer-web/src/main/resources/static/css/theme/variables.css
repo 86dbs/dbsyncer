@@ -3,6 +3,8 @@
  */
 
 :root {
+  color-scheme: light;
+
   /* 主色调 */
   --primary-color: #165DFF;
   --primary-hover: #40a9ff;
@@ -86,4 +88,38 @@
   --z-popover: 1060;
   --z-tooltip: 1070;
   --z-confirm: 1080;
+}
+
+/* 夜晚：覆盖表面、文字和边框，组件继续走同一套变量 */
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  --primary-color: #4C8DFF;
+  --primary-hover: #6BA3FF;
+  --primary-active: #3B7AE8;
+
+  --success-color: #49aa19;
+  --warning-color: #d89614;
+  --error-color: #d32029;
+  --info-color: #3c9ae8;
+  --violet-color: #854eca;
+
+  --text-primary: #f0f0f0;
+  --text-secondary: #c9c9c9;
+  --text-tertiary: #8c8c8c;
+  --text-disabled: #5c5c5c;
+
+  --bg-primary: #1f1f1f;
+  --bg-secondary: #141414;
+  --bg-tertiary: #2a2a2a;
+  --bg-quaternary: #333333;
+
+  --border-primary: #424242;
+  --border-secondary: #303030;
+  --border-tertiary: #2a2a2a;
+
+  --shadow-sm: 0 1px 2px 0 rgba(0, 0, 0, 0.45);
+  --shadow-md: 0 2px 8px 0 rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 4px 12px 0 rgba(0, 0, 0, 0.55);
+  --shadow-xl: 0 8px 24px 0 rgba(0, 0, 0, 0.6);
 }

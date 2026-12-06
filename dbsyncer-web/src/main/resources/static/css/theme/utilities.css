@@ -206,7 +206,7 @@
 .text-secondary { color: var(--text-secondary); }
 .text-tertiary { color: var(--text-tertiary); }
 .text-gray-200 { color: #e5e7eb; }
-.text-gray-500 { color: #6b7280; }
+.text-gray-500 { color: var(--text-tertiary); }
 
 .whitespace-nowrap { white-space: nowrap; }
 .hover-underline:hover { text-decoration: underline; }
@@ -218,7 +218,7 @@
 .border-l { border-left: 1px solid var(--border-primary); }
 .border-r { border-right: 1px solid var(--border-primary); }
 .border-none { border: none; }
-.border-gray-200 { border-color: #e5e7eb; }
+.border-gray-200 { border-color: var(--border-secondary); }
 .border-2 { border-width: 2px; }
 .border-dashed { border-style: dashed; }
 

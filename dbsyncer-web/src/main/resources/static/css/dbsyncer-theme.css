@@ -298,7 +298,8 @@ select[readonly] {
     padding: 0 5px;
     border: 1px solid var(--border-primary);
     border-radius: 8px;
-    background: #fff;
+    background: var(--bg-primary);
+    color: var(--text-primary);
     cursor: text;
     transition: border-color var(--transition-fast);
 }
@@ -374,10 +375,10 @@ select[readonly] {
     position: absolute;
     z-index: 1000;
     padding: 12px;
-    background: #fff;
+    background: var(--bg-primary);
     border: 1px solid var(--border-primary);
     border-radius: 8px;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+    box-shadow: var(--shadow-lg);
     opacity: 0;
     visibility: hidden;
     transition: opacity 0.3s, visibility 0.3s;
@@ -403,14 +404,14 @@ select[readonly] {
     top: -12px;
     left: 50%;
     transform: translateX(-50%);
-    border-bottom-color: #fff;
+    border-bottom-color: var(--bg-primary);
 }
 
 .qrcode-popover.top::after {
     bottom: -12px;
     left: 50%;
     transform: translateX(-50%);
-    border-top-color: #fff;
+    border-top-color: var(--bg-primary);
 }
 
 .steps {
@@ -482,7 +483,7 @@ select[readonly] {
     width: 100%;
     padding: var(--spacing-md);
     margin: 0;
-    background: #f8f9fa;
+    background: var(--bg-tertiary);
     color: var(--text-primary);
     border-radius: var(--radius-lg);
     border: 1px solid var(--border-primary);
@@ -526,7 +527,7 @@ select[readonly] {
     top: var(--spacing-sm);
     right: var(--spacing-sm);
     padding: 4px 12px;
-    background: #fff;
+    background: var(--bg-primary);
     border: 1px solid var(--border-primary);
     border-radius: var(--radius-md);
     color: var(--text-secondary);

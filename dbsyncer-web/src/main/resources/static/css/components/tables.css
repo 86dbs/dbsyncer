@@ -230,7 +230,7 @@ tr[draggable="true"]:hover {
   opacity: 0.4;
   cursor: not-allowed;
   pointer-events: none;
-  background: linear-gradient(135deg, #f5f5f5 0%, #e8e8e8 100%);
+  background: var(--bg-quaternary);
   color: var(--text-disabled);
   box-shadow: none;
 }
