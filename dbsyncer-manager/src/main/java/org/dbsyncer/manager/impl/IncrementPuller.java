@@ -277,6 +277,11 @@ public final class IncrementPuller extends AbstractPuller implements Application
             agentListener.register(consumer);
             agentListener.setSnapshot(meta.getSnapshot());
             agentListener.setTaskId(meta.getId());
+            // 日志不在这里跟，但写入和插件仍按源/目标连接取实例。
+            String sourceInstanceId = ConnectorInstanceUtil.buildConnectorInstanceId(mapping.getId(), connector.getId(), ConnectorInstanceUtil.SOURCE_SUFFIX);
+            String targetInstanceId = ConnectorInstanceUtil.buildConnectorInstanceId(mapping.getId(), targetConnector.getId(), ConnectorInstanceUtil.TARGET_SUFFIX);
+            connectorFactory.connect(sourceInstanceId, connector.getConfig(), mapping.getSourceDatabase(), mapping.getSourceSchema());
+            connectorFactory.connect(targetInstanceId, targetConnector.getConfig(), mapping.getTargetDatabase(), mapping.getTargetSchema());
             agentListener.init();
             return agentListener;
         }
