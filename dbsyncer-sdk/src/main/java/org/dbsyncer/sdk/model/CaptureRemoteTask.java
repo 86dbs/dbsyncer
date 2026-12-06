@@ -28,7 +28,7 @@ public class CaptureRemoteTask extends ConfigModel {
     private String agentHost;
     private Integer agentPort;
     private String agentSecret;
-    private Integer queueCapacity = 100000;
+    private Integer queueCapacity = 10000;
     private String publicKey;
     private String privateKey;
     private String schema;

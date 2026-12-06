@@ -222,6 +222,65 @@
     });
 
     /**
+     * 多行单元格：标签 + 值。value 由调用方决定是否已转义。
+     */
+    function stackCell(lines) {
+        if (!lines || !lines.length) {
+            return '-';
+        }
+        var html = ['<div class="flex flex-col white-space-none text-xs">'];
+        lines.forEach(function (line, index) {
+            var cls = index === 0 ? '' : ' class="mt-1"';
+            var titleAttr = line.title ? ' title="' + escapeHtml(line.title) + '"' : '';
+            html.push('<div' + cls + titleAttr + '><span class="text-tertiary">' + escapeHtml(line.label)
+                + '</span> ' + line.value + '</div>');
+        });
+        html.push('</div>');
+        return html.join('');
+    }
+
+    function checkpointField(value) {
+        if (value === null || value === undefined) {
+            return '';
+        }
+        var text = String(value).trim();
+        if (!text || text.toLowerCase() === 'null') {
+            return '';
+        }
+        return text;
+    }
+
+    /**
+     * 位点按字段分行，避免 scn/seq/block 挤在一列里被截断。
+     */
+    function renderCheckpointCell(task) {
+        var checkpoint = task.checkpoint;
+        var lines = [];
+        if (checkpoint && typeof checkpoint === 'object') {
+            [
+                ['scn', checkpoint.scn],
+                ['seq', checkpoint.sequence],
+                ['block', checkpoint.block],
+                ['offset', checkpoint.offset],
+                ['path', checkpoint.path]
+            ].forEach(function (field) {
+                var text = checkpointField(field[1]);
+                if (text) {
+                    lines.push({label: field[0], value: escapeHtml(text), title: text});
+                }
+            });
+        }
+        if (lines.length) {
+            return stackCell(lines);
+        }
+        var text = task.checkpointText;
+        if (!text || text === '-') {
+            return '-';
+        }
+        return '<div class="white-space-none text-xs" title="' + escapeHtml(text) + '">' + escapeHtml(text) + '</div>';
+    }
+
+    /**
      * 关联同步任务只展示数量；有关联时可点进数据同步列表并按本采集任务筛选。
      */
     function renderMappingCountCell(task) {
@@ -238,21 +297,32 @@
             + ' onclick="openMappingsByCaptureTask(\'' + id + '\')">' + count + '</a>';
     }
 
-    function renderRemoteRow(task, index) {
-        return `
-            <tr>
-                <td>${index}</td>
-                <td>${displayText(task.name)}</td>
-                <td>${displayText(task.agentAddress)}</td>
-                <td class="text-center">${renderMappingCountCell(task)}</td>
-                <td class="text-center">${displayText(task.connectorType)}</td>
-                <td>${renderTaskStateText(task.state)}</td>
-                <td class="text-center">${displayText(task.queueCapacityText)}</td>
-                <td title="${displayText(task.checkpointText)}">${displayText(task.checkpointText)}</td>
-                <td title="${displayText(task.subscribeText)}">${displayText(task.subscribeText)}</td>
-                 <td>${formatTime(task.updateTime)}</td>
-                <td>${renderActions(task)}</td>
-            </tr>`;
+    function renderRemoteRow(task) {
+        var subscribe = task.subscribeText;
+        var subscribeValue = (!subscribe || subscribe === '-')
+            ? '-'
+            : escapeHtml(subscribe);
+        var taskHtml = '<div class="flex flex-col white-space-none">'
+            + '<div>' + displayText(task.name) + '</div>'
+            + '<div class="mt-1 text-xs"><span class="text-tertiary">地址</span> ' + displayText(task.agentAddress) + '</div>'
+            + '</div>';
+        var statusHtml = '<div class="flex flex-col white-space-none">'
+            + '<div>' + renderTaskStateText(task.state) + '</div>'
+            + '<div class="mt-1 text-xs"><span class="text-tertiary">类型</span> ' + displayText(task.connectorType) + '</div>'
+            + '<div class="mt-1 text-xs"><span class="text-tertiary">同步任务</span> ' + renderMappingCountCell(task) + '</div>'
+            + '</div>';
+        var runtimeHtml = stackCell([
+            {label: '队列', value: displayText(task.queueCapacityText)},
+            {label: '订阅', value: subscribeValue, title: (!subscribe || subscribe === '-') ? '' : subscribe},
+            {label: '更新', value: escapeHtml(formatTime(task.updateTime))}
+        ]);
+        return '<tr>'
+            + '<td>' + taskHtml + '</td>'
+            + '<td>' + statusHtml + '</td>'
+            + '<td>' + runtimeHtml + '</td>'
+            + '<td>' + renderCheckpointCell(task) + '</td>'
+            + '<td>' + renderActions(task) + '</td>'
+            + '</tr>';
     }
 
     window.openMappingsByCaptureTask = function (captureTaskId) {
