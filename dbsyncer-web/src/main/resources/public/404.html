@@ -1,24 +1,54 @@
 <!DOCTYPE html>
-<html xmlns="http://www.w3.org/1999/xhtml"
-      xmlns:th="http://www.thymeleaf.org" lang="zh-CN">
+<html lang="zh-CN">
 <head>
-    <meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+    <meta charset="UTF-8">
     <title>DBSyncer 404</title>
-    <link type="image/x-icon" rel="icon" th:href="@{/img/sync.ico}"/>
+    <link type="image/x-icon" rel="icon" href="/img/sync.ico"/>
+    <script>
+        (function () {
+            var mode = 'auto';
+            try {
+                var saved = localStorage.getItem('dbsyncer.theme');
+                if (saved === 'light' || saved === 'dark' || saved === 'auto') {
+                    mode = saved;
+                }
+            } catch (e) {}
+            var dark = mode === 'dark' || (mode === 'auto' && window.matchMedia
+                && window.matchMedia('(prefers-color-scheme: dark)').matches);
+            document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+        })();
+    </script>
     <style>
-    body {margin: 0;padding: 0;width: 100%;height: 100%;color: #B0BEC5;display: table;font-weight: 100;font-family: 'Lato';}
-    .container {text-align: center;display: table-cell;vertical-align: middle;}
-    .content {text-align: center;display: inline-block;}
-    .title {font-size: 42px;margin-bottom: 40px;}
-    .content p a { color:#B0BEC5; text-decoration:none;}
-    .content p a:hover { color:#333; text-decoration:underline;}
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            background: #fafafa;
+            color: #8c8c8c;
+            font-weight: 100;
+            font-family: 'Lato', sans-serif;
+        }
+        html[data-theme="dark"],
+        html[data-theme="dark"] body {
+            background: #141414;
+            color: #8c8c8c;
+        }
+        body { display: table; }
+        .container { text-align: center; display: table-cell; vertical-align: middle; }
+        .content { text-align: center; display: inline-block; }
+        .title { font-size: 42px; margin-bottom: 40px; color: #262626; }
+        html[data-theme="dark"] .title { color: #f0f0f0; }
+        .content p a { color: #8c8c8c; text-decoration: none; cursor: pointer; }
+        .content p a:hover { color: #165DFF; text-decoration: underline; }
+        html[data-theme="dark"] .content p a:hover { color: #4C8DFF; }
     </style>
 </head>
 <body>
 <div class="container">
     <div class="content">
         <div class="title">404 很抱歉，您查看的页面找不到了！</div>
-        <p>》<a style="cursor:pointer" onclick="history.back()">返回上一页面</a></p>
+        <p><a onclick="history.back()">返回上一页面</a></p>
     </div>
 </div>
 </body>
