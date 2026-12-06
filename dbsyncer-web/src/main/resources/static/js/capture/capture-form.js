@@ -51,21 +51,35 @@
             });
         });
 
-        $genSecretBtn.off('click').on('click', function () {
-            var $btn = $(this);
-            var originalText = $btn.html();
+        function generateSecret(silent) {
+            if (!$genSecretBtn.length || !$agentSecret.length) {
+                return;
+            }
+            var originalText = $genSecretBtn.html();
             var captureType = resolveCaptureType();
-            $btn.html('<i class="fa fa-spinner fa-spin"></i> 生成中...').prop('disabled', true);
+            $genSecretBtn.html('<i class="fa fa-spinner fa-spin"></i> 生成中...').prop('disabled', true);
             doPoster('/capture/generateSecret', {type: captureType}, function (res) {
-                $btn.html(originalText).prop('disabled', false);
+                $genSecretBtn.html(originalText).prop('disabled', false);
                 if (res.success && res.data) {
                     $agentSecret.val(res.data);
-                    bootGrowl('生成密钥成功!', 'success');
+                    if (!silent) {
+                        bootGrowl('生成密钥成功!', 'success');
+                    }
                 } else {
                     bootGrowl(res.message || '生成失败', 'danger');
                 }
             });
+        }
+
+        $genSecretBtn.off('click').on('click', function () {
+            generateSecret(false);
         });
+
+        // 新增页密钥为空时直接生成，避免保存前还要再点一次
+        var secretBlank = typeof isBlank === 'function' ? isBlank($agentSecret.val()) : !$agentSecret.val();
+        if (mode === 'add' && secretBlank) {
+            generateSecret(true);
+        }
 
         $('#saveBtn').off('click').on('click', function () {
             var form = document.getElementById('captureTaskForm');
