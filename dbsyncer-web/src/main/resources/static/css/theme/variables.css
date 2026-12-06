@@ -79,6 +79,20 @@
   --transition-normal: 0.3s ease;
   --transition-slow: 0.5s ease;
   
+  /* 上传区 */
+  --upload-border: rgba(22, 93, 255, 0.25);
+  --upload-border-hover: rgba(22, 93, 255, 0.5);
+  --upload-bg: linear-gradient(135deg, #f8faff 0%, #edf2ff 100%);
+  --upload-bg-hover: linear-gradient(135deg, #f1f6ff 0%, #e3ebff 100%);
+  --upload-bg-drag: linear-gradient(135deg, #e6f0ff 0%, #d4e5ff 100%);
+  --upload-icon-bg: linear-gradient(135deg, rgba(22, 93, 255, 0.08) 0%, rgba(22, 93, 255, 0.15) 100%);
+  --upload-icon-bg-hover: linear-gradient(135deg, rgba(22, 93, 255, 0.15) 0%, rgba(22, 93, 255, 0.25) 100%);
+  --upload-item-icon-bg: linear-gradient(135deg, #f0f7ff 0%, #e6f0ff 100%);
+  --upload-progress-track: rgba(22, 93, 255, 0.1);
+  --upload-status-warning-bg: linear-gradient(135deg, #fff4e6 0%, #ffe7cc 100%);
+  --upload-status-success-bg: linear-gradient(135deg, #f0fff4 0%, #d9f7e0 100%);
+  --upload-status-error-bg: linear-gradient(135deg, #fff1f0 0%, #ffccc7 100%);
+
   /* Z-index层级 */
   --z-dropdown: 1000;
   --z-sticky: 1020;
@@ -122,4 +136,17 @@ html[data-theme="dark"] {
   --shadow-md: 0 2px 8px 0 rgba(0, 0, 0, 0.5);
   --shadow-lg: 0 4px 12px 0 rgba(0, 0, 0, 0.55);
   --shadow-xl: 0 8px 24px 0 rgba(0, 0, 0, 0.6);
+
+  --upload-border: rgba(76, 141, 255, 0.45);
+  --upload-border-hover: rgba(76, 141, 255, 0.75);
+  --upload-bg: linear-gradient(135deg, rgba(76, 141, 255, 0.14) 0%, rgba(76, 141, 255, 0.06) 100%);
+  --upload-bg-hover: linear-gradient(135deg, rgba(76, 141, 255, 0.22) 0%, rgba(76, 141, 255, 0.1) 100%);
+  --upload-bg-drag: linear-gradient(135deg, rgba(76, 141, 255, 0.3) 0%, rgba(76, 141, 255, 0.14) 100%);
+  --upload-icon-bg: linear-gradient(135deg, rgba(76, 141, 255, 0.2) 0%, rgba(76, 141, 255, 0.32) 100%);
+  --upload-icon-bg-hover: linear-gradient(135deg, rgba(76, 141, 255, 0.32) 0%, rgba(76, 141, 255, 0.45) 100%);
+  --upload-item-icon-bg: linear-gradient(135deg, rgba(76, 141, 255, 0.18) 0%, rgba(76, 141, 255, 0.3) 100%);
+  --upload-progress-track: rgba(76, 141, 255, 0.22);
+  --upload-status-warning-bg: linear-gradient(135deg, rgba(216, 150, 20, 0.28) 0%, rgba(216, 150, 20, 0.12) 100%);
+  --upload-status-success-bg: linear-gradient(135deg, rgba(73, 170, 25, 0.28) 0%, rgba(73, 170, 25, 0.12) 100%);
+  --upload-status-error-bg: linear-gradient(135deg, rgba(211, 32, 41, 0.28) 0%, rgba(211, 32, 41, 0.12) 100%);
 }
