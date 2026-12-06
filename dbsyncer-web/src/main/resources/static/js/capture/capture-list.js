@@ -152,17 +152,27 @@
             </div>`;
     }
 
-    function renderLocalRow(task, index) {
-        return `
-            <tr>
-                <td>${index}</td>
-                <td>${displayText(task.name)}</td>
-                <td>${renderTaskStateText(task.state)}</td>
-                <td>${displayText(task.queueCapacityText)}</td>
-                <td title="${displayText(task.checkpointText)}">${displayText(task.checkpointText)}</td>
-                <td>${displayText(task.connectorType)}</td>
-                <td>${renderLocalActions(task)}</td>
-            </tr>`;
+    function renderLocalRow(task) {
+        var portText = task.listenPort ? String(task.listenPort) : '-';
+        var taskHtml = '<div class="flex flex-col white-space-none">'
+            + '<div>' + displayText(task.name) + '</div>'
+            + '<div class="mt-1 text-xs"><span class="text-tertiary">端口</span> ' + escapeHtml(portText) + '</div>'
+            + '</div>';
+        var statusHtml = '<div class="flex flex-col white-space-none">'
+            + '<div>' + renderTaskStateText(task.state) + '</div>'
+            + '<div class="mt-1 text-xs"><span class="text-tertiary">类型</span> ' + displayText(task.connectorType) + '</div>'
+            + '</div>';
+        var runtimeHtml = stackCell([
+            {label: '队列', value: displayText(task.queueCapacityText)},
+            {label: '更新', value: escapeHtml(formatTime(task.updateTime))}
+        ]);
+        return '<tr>'
+            + '<td>' + taskHtml + '</td>'
+            + '<td>' + statusHtml + '</td>'
+            + '<td>' + runtimeHtml + '</td>'
+            + '<td>' + renderCheckpointCell(task) + '</td>'
+            + '<td>' + renderLocalActions(task) + '</td>'
+            + '</tr>';
     }
 
     function renderClientRows(clients) {
@@ -254,7 +264,9 @@
      * 位点按字段分行，避免 scn/seq/block 挤在一列里被截断。
      */
     function renderCheckpointCell(task) {
-        var checkpoint = task.checkpoint;
+        var checkpoint = task.checkpointDetail && typeof task.checkpointDetail === 'object'
+            ? task.checkpointDetail
+            : task.checkpoint;
         var lines = [];
         if (checkpoint && typeof checkpoint === 'object') {
             [
