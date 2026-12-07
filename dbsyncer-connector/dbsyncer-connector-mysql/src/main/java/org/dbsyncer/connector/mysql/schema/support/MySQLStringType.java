@@ -3,6 +3,7 @@
  */
 package org.dbsyncer.connector.mysql.schema.support;
 
+import org.dbsyncer.common.util.JsonUtil;
 import org.dbsyncer.connector.mysql.MySQLException;
 import org.dbsyncer.sdk.model.Field;
 import org.dbsyncer.sdk.schema.support.StringType;
@@ -18,6 +19,8 @@ import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -60,6 +63,10 @@ public final class MySQLStringType extends StringType {
         if (val instanceof byte[]) {
             return new String((byte[]) val, StandardCharsets.UTF_8);
         }
+        // 数组/对象类型（如 ES dense_vector 向量字段读取为 List）序列化为 JSON 字符串写入字符类字段
+        if (val instanceof Map || val instanceof List) {
+            return JsonUtil.objToJson(val);
+        }
         return throwUnsupportedException(val, field);
     }
 
@@ -70,6 +77,10 @@ public final class MySQLStringType extends StringType {
                 return serializeGeometry((String) val);
             }
             return val;
+        }
+        // 数组/对象类型（如 ES dense_vector 向量字段读取为 List）序列化为 JSON 字符串写入字符类字段
+        if (val instanceof Map || val instanceof List) {
+            return JsonUtil.objToJson(val);
         }
         return super.convert(val, field);
     }
