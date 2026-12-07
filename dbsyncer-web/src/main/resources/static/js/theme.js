@@ -92,6 +92,9 @@
             }
         }
         applyCharts();
+        if (typeof window.watermark === 'function') {
+            window.watermark(true);
+        }
     }
 
     function setMode(mode) {
