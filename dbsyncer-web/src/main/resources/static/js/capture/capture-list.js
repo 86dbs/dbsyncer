@@ -129,7 +129,7 @@
             .removeClass('badge-info badge-success badge-warning badge-primary badge-error')
             .addClass('badge-info')
             .text('启动中');
-        // 启动中不允许删除
+        // 启动中：删除按钮仍展示，仅置灰不可点
         $row.find('.table-action-btn.delete').addClass('is-loading').prop('disabled', true);
     }
 
@@ -147,6 +147,8 @@
         if (!restore) {
             // 成功路径：列表会重新渲染，这里仅解锁按钮，避免误触
             $btn.removeClass('is-loading').removeAttr('disabled');
+            $btn.closest('tr').find('.table-action-btn.delete')
+                .removeClass('is-loading').prop('disabled', false);
             return;
         }
         if (backup) {
@@ -229,8 +231,9 @@
     function renderLocalActions(task) {
         var canEdit = !window.DBSPermission || DBSPermission.has(pageMeta.editPermission);
         var state = Number(task.state) || 0;
+        // 启动中不属于“运行中”，删除按钮仍展示（仅置灰不可点）
+        var running = state === 1 || state === 2;
         var starting = isStarting(task.id);
-        var running = state === 1 || state === 2 || starting;
         var clientsBtn = `
             <button class="table-action-btn view js-view-local-clients" title="查看客户端"
                     data-task-id="${escapeHtml(task.id)}" data-task-name="${escapeHtml(task.name || '')}">
@@ -242,7 +245,7 @@
             </button>` : '';
         var stateBtn = canEdit ? renderTaskStateButton(state, task.id) : '';
         var deleteBtn = canEdit && !running ? `
-            <button class="table-action-btn delete" title="删除" onclick="deleteCaptureTask('${escapeHtml(task.id)}')">
+            <button class="table-action-btn delete${starting ? ' is-loading' : ''}" title="删除"${starting ? ' disabled' : ''} onclick="deleteCaptureTask('${escapeHtml(task.id)}')">
                 <i class="fa fa-trash"></i>
             </button>` : '';
         return `
