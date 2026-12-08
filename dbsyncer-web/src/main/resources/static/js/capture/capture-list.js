@@ -77,18 +77,119 @@
         };
     }
 
-    function renderTaskStateText(state) {
+    /**
+     * 启动中的任务：点击启动后、后端返回前，状态展示“启动中”，按钮变为加载中。
+     */
+    var startingTaskIds = {};
+
+    /**
+     * 启动中按钮的原始属性，失败时还原。
+     */
+    var startingButtonBackup = {};
+
+    function isStarting(taskId) {
+        return !!taskId && startingTaskIds[taskId] === true;
+    }
+
+    /**
+     * 定位指定任务的状态操作按钮（按 data-task-id 匹配，避免拼接选择器）。
+     */
+    function findStateButton(taskId) {
+        var found = null;
+        $('#captureTaskTableBody .js-state-btn').each(function () {
+            if ($(this).attr('data-task-id') === taskId) {
+                found = $(this);
+                return false;
+            }
+        });
+        return found;
+    }
+
+    /**
+     * 标记任务为“启动中”，并原地更新该行状态徽章与操作按钮。
+     */
+    function markTaskStarting(taskId) {
+        startingTaskIds[taskId] = true;
+        var $btn = findStateButton(taskId);
+        if (!$btn) {
+            return;
+        }
+        startingButtonBackup[taskId] = {
+            html: $btn.html(),
+            onclick: $btn.attr('onclick'),
+            title: $btn.attr('title'),
+            badgeText: $btn.closest('tr').find('.js-state-badge').text(),
+            badgeClass: $btn.closest('tr').find('.js-state-badge').attr('class')
+        };
+        $btn.addClass('is-loading').attr('disabled', 'disabled').removeAttr('onclick')
+            .html('<i class="fa fa-spinner fa-spin"></i>')
+            .attr('title', '启动中');
+        var $row = $btn.closest('tr');
+        $row.find('.js-state-badge')
+            .removeClass('badge-info badge-success badge-warning badge-primary badge-error')
+            .addClass('badge-info')
+            .text('启动中');
+        // 启动中不允许删除
+        $row.find('.table-action-btn.delete').addClass('is-loading').prop('disabled', true);
+    }
+
+    /**
+     * 取消“启动中”标记；restore=true 时还原按钮与状态徽章（失败路径使用）。
+     */
+    function clearTaskStarting(taskId, restore) {
+        delete startingTaskIds[taskId];
+        var backup = startingButtonBackup[taskId];
+        delete startingButtonBackup[taskId];
+        var $btn = findStateButton(taskId);
+        if (!$btn) {
+            return;
+        }
+        if (!restore) {
+            // 成功路径：列表会重新渲染，这里仅解锁按钮，避免误触
+            $btn.removeClass('is-loading').removeAttr('disabled');
+            return;
+        }
+        if (backup) {
+            $btn.html(backup.html);
+            if (backup.onclick) {
+                $btn.attr('onclick', backup.onclick);
+            }
+            if (backup.title) {
+                $btn.attr('title', backup.title);
+            }
+            var $badge = $btn.closest('tr').find('.js-state-badge');
+            if (backup.badgeText) {
+                $badge.text(backup.badgeText);
+            }
+            if (backup.badgeClass) {
+                $badge.attr('class', backup.badgeClass);
+            }
+        }
+        $btn.removeClass('is-loading').removeAttr('disabled');
+        $btn.closest('tr').find('.table-action-btn.delete')
+            .removeClass('is-loading').prop('disabled', false);
+    }
+
+    function renderTaskStateText(state, taskId) {
+        if (isStarting(taskId)) {
+            return '<span class="badge badge-info js-state-badge">启动中</span>';
+        }
         var stateConfig = getTaskStateConfig('');
         var config = stateConfig[Number(state)] || stateConfig[0];
-        return '<span class="badge ' + config.class + '">' + config.text + '</span>';
+        return '<span class="badge ' + config.class + ' js-state-badge">' + config.text + '</span>';
     }
 
     function renderTaskStateButton(state, taskId) {
+        if (isStarting(taskId)) {
+            return '<button class="table-action-btn play js-state-btn is-loading" data-task-id="' + escapeHtml(taskId) + '" title="启动中" disabled>'
+                + '<i class="fa fa-spinner fa-spin"></i></button>';
+        }
         var stateConfig = getTaskStateConfig(taskId);
         var config = stateConfig[Number(state)] || stateConfig[0];
         var disabledAttr = config.disabled ? ' disabled' : '';
         var onclickAttr = config.onclick ? ' onclick="' + config.onclick + '"' : '';
-        return '<button class="table-action-btn play" title="' + config.title + '"' + onclickAttr + disabledAttr + '>'
+        return '<button class="table-action-btn play js-state-btn" data-task-id="' + escapeHtml(taskId) + '" title="' + config.title + '"'
+            + onclickAttr + disabledAttr + '>'
             + '<i class="fa ' + config.icon + '"></i></button>';
     }
 
@@ -128,7 +229,8 @@
     function renderLocalActions(task) {
         var canEdit = !window.DBSPermission || DBSPermission.has(pageMeta.editPermission);
         var state = Number(task.state) || 0;
-        var running = state === 1 || state === 2;
+        var starting = isStarting(task.id);
+        var running = state === 1 || state === 2 || starting;
         var clientsBtn = `
             <button class="table-action-btn view js-view-local-clients" title="查看客户端"
                     data-task-id="${escapeHtml(task.id)}" data-task-name="${escapeHtml(task.name || '')}">
@@ -138,7 +240,7 @@
             <button class="table-action-btn view" title="修改" onclick="doLoader('${pageMeta.pageBase}/page/edit?id=${escapeHtml(task.id)}')">
                 <i class="fa fa-edit"></i>
             </button>` : '';
-        var stateBtn = canEdit ? renderTaskStateButton(state, escapeHtml(task.id)) : '';
+        var stateBtn = canEdit ? renderTaskStateButton(state, task.id) : '';
         var deleteBtn = canEdit && !running ? `
             <button class="table-action-btn delete" title="删除" onclick="deleteCaptureTask('${escapeHtml(task.id)}')">
                 <i class="fa fa-trash"></i>
@@ -159,7 +261,7 @@
             + '<div class="mt-1 text-xs"><span class="text-tertiary">端口</span> ' + escapeHtml(portText) + '</div>'
             + '</div>';
         var statusHtml = '<div class="flex flex-col white-space-none">'
-            + '<div>' + renderTaskStateText(task.state) + '</div>'
+            + '<div>' + renderTaskStateText(task.state, task.id) + '</div>'
             + '<div class="mt-1 text-xs"><span class="text-tertiary">类型</span> ' + displayText(task.connectorType) + '</div>'
             + '</div>';
         var runtimeHtml = stackCell([
@@ -368,10 +470,16 @@
     }
 
     window.startCaptureTask = function (id) {
+        if (isStarting(id)) {
+            return;
+        }
+        markTaskStarting(id);
         doPoster('/capture/start', {id: id}, function (res) {
             if (res.success) {
+                clearTaskStarting(id, false);
                 refreshCaptureTaskList();
             } else {
+                clearTaskStarting(id, true);
                 bootGrowl(res.message || '启动失败', 'danger');
             }
         });
