@@ -264,6 +264,34 @@ public class OracleConnector extends AbstractDatabaseConnector {
     }
 
     @Override
+    public boolean buildCustom(List<String> fs, Field field) {
+        if (isXmlType(field)) {
+            fs.add(buildXmlTypeSelectExpression(field));
+            return true;
+        }
+        return super.buildCustom(fs, field);
+    }
+
+    /**
+     * 构造 XMLTYPE 的查询表达式。
+     *
+     * @param field 字段
+     * @return 查询表达式
+     */
+    private boolean isXmlType(Field field) {
+        if (field == null) {
+            return false;
+        }
+        String typeName = StringUtil.trim(field.getTypeName());
+        return "XMLTYPE".equalsIgnoreCase(typeName) || "SQLXML".equalsIgnoreCase(typeName);
+    }
+
+    private String buildXmlTypeSelectExpression(Field field) {
+        String name = buildWithQuotation(field.getName());
+        return String.format("XMLSERIALIZE(CONTENT %s AS CLOB) AS %s", name, name);
+    }
+
+    @Override
     public String getQueryCountSql(SqlBuilderConfig config) {
         Database database = config.getDatabase();
         String queryFilter = config.getQueryFilter();
