@@ -258,6 +258,9 @@
     }
 
     function renderLocalRow(task) {
+        var serviceStatus = task.serviceAvailable === true
+            ? '<span class="text-success">正常</span>'
+            : task.serviceAvailable === false ? '<span class="text-error">未授权</span>' : '-';
         var portText = task.listenPort ? String(task.listenPort) : '-';
         var taskHtml = '<div class="flex flex-col white-space-none">'
             + '<div>' + displayText(task.name) + '</div>'
@@ -265,7 +268,8 @@
             + '</div>';
         var statusHtml = '<div class="flex flex-col white-space-none">'
             + '<div>' + renderTaskStateText(task.state, task.id) + '</div>'
-            + '<div class="mt-1 text-xs"><span class="text-tertiary">类型</span> ' + displayText(task.connectorType) + '</div>'
+            + '<div class="mt-1 text-xs"><span class="text-tertiary">授权：</span> ' + serviceStatus + '</div>'
+            + '<div class="mt-1 text-xs"><span class="text-tertiary">类型：</span> ' + displayText(task.connectorType) + '</div>'
             + '</div>';
         var runtimeHtml = stackCell([
             {label: '队列', value: displayText(task.queueCapacityText)},

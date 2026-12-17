@@ -67,6 +67,10 @@ public class CaptureTaskServiceImpl implements CaptureTaskService {
         boolean all = StringUtil.isBlank(normalized);
         if (all || ConfigConstant.CAPTURE_LOCAL.equals(normalized)) {
             collect(result, taskProfile.queryTasks(CaptureLocalTask.class, 1, Integer.MAX_VALUE, null, null).getData());
+            if (!result.isEmpty()) {
+                boolean available = captureAgentService.isAvailable();
+                result.forEach(row -> row.put("serviceAvailable", available));
+            }
         }
         if (all || ConfigConstant.CAPTURE_REMOTE.equals(normalized)) {
             collect(result, taskProfile.queryTasks(CaptureRemoteTask.class, 1, Integer.MAX_VALUE, null, null).getData());
