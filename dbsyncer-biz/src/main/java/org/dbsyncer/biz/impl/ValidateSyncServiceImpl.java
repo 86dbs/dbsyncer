@@ -751,7 +751,15 @@ public final class ValidateSyncServiceImpl extends BaseServiceImpl implements Va
         boolean isSource = StringUtil.equals(ConnectorInstanceUtil.SOURCE_SUFFIX, suffix);
         DefaultConnectorServiceContext context = ConnectorServiceContextUtil.buildConnectorServiceContext(task, isSource);
         String instanceId = ConnectorInstanceUtil.buildConnectorInstanceId(context.getMappingId(), context.getConnectorId(), context.getSuffix());
-        ConnectorInstance connectorInstance = connectorFactory.connect(instanceId);
+        // 池中无实例时按连接器配置建连，避免首次刷新表直接抛 ConnectorInstance can not null
+        ConnectorInstance connectorInstance;
+        if (connectorFactory.contains(instanceId)) {
+            connectorInstance = connectorFactory.connect(instanceId);
+        } else {
+            Connector connector = connectorProfile.getConnector(context.getConnectorId());
+            Assert.notNull(connector, "连接器不存在");
+            connectorInstance = connectorFactory.connect(instanceId, connector.getConfig(), context.getCatalog(), context.getSchema());
+        }
         List<Table> tables = connectorFactory.getTables(connectorInstance, context);
         // 按升序展示表
         Collections.sort(tables, Comparator.comparing(Table::getName));
