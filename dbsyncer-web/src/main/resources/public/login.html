@@ -5,6 +5,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>dbsyncer - 登录</title>
     <link type="image/x-icon" rel="icon" th:href="@{/img/logo.ico}"/>
+    <!-- 先于样式执行，与主界面共用已保存的主题 -->
+    <script th:src="@{/js/theme.js}"></script>
     <link type="text/css" rel="stylesheet" th:href="@{/css/login.css}"/>
 </head>
 <body class="font-inter bg-gray-50 min-h-screen flex items-center justify-center p-4">
@@ -203,7 +205,8 @@
             ctx.clearRect(0, 0, width, height);
 
             // 轻微的渐隐，形成拖尾层次（非常轻，不突兀）
-            ctx.fillStyle = 'rgba(255,255,255,0.03)';
+            var themeDark = document.documentElement.getAttribute('data-theme') === 'dark';
+            ctx.fillStyle = themeDark ? 'rgba(0,0,0,0.12)' : 'rgba(255,255,255,0.03)';
             ctx.fillRect(0, 0, width, height);
 
             for (let i = 0; i < particles.length; i++) {

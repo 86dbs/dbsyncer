@@ -64,7 +64,7 @@ public class ConfigConstant {
     public static final String CONNECTOR_STATUS = "status";
 
     /**
-     * 企业任务 type（存 {@code dbsyncer_task}），与 {@code CommonTaskTypeEnum#name()} 一致
+     * 企业任务 type（存 {@code dbsyncer_task}），与 {@code CommonTaskTypeEnum#getCode()} 一致
      */
     public static final String VALIDATE_SYNC = "validateSync";
     public static final String DATABASE_SYNC = "databaseSync";
@@ -126,6 +126,20 @@ public class ConfigConstant {
      * Meta 日汇总表(dbsyncer_meta_agg)拆分列
      */
     public static final String META_DAILY_STAT_DATE = "statDate";
+
+    /**
+     * 采集任务关联表(dbsyncer_capture_task_rel)拆分列。
+     * {@code CAPTURE_TASK_ID} 指向 {@code dbsyncer_task.ID}（TYPE=captureRemote）。
+     */
+    public static final String CAPTURE_TASK_ID = "captureTaskId";
+    /**
+     * 本地采集（Netty 服务端 + 源库 CDC）
+     */
+    public static final String CAPTURE_LOCAL = "captureLocal";
+    /**
+     * 远端采集（Netty 客户端连接本地采集）
+     */
+    public static final String CAPTURE_REMOTE = "captureRemote";
 
     /**
      * 日志表(dbsyncer_log)筛选列

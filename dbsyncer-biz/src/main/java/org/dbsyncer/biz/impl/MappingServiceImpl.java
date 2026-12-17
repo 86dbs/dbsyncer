@@ -32,15 +32,16 @@ import org.dbsyncer.common.util.NumberUtil;
 import org.dbsyncer.common.util.StringUtil;
 import org.dbsyncer.connector.base.ConnectorFactory;
 import org.dbsyncer.manager.impl.PreloadTemplate;
+import org.dbsyncer.parser.CaptureTaskRelProfile;
 import org.dbsyncer.parser.ConnectorProfile;
 import org.dbsyncer.parser.MappingProfile;
 import org.dbsyncer.parser.NoticeRuleProfile;
 import org.dbsyncer.parser.TableGroupContext;
 import org.dbsyncer.parser.TableGroupProfile;
-import org.dbsyncer.parser.TaskDetailMetaProfile;
 import org.dbsyncer.parser.TaskMetaProfile;
 import org.dbsyncer.parser.TaskProfile;
 import org.dbsyncer.parser.enums.ParserEnum;
+import org.dbsyncer.parser.model.CaptureTaskRel;
 import org.dbsyncer.parser.model.Connector;
 import org.dbsyncer.parser.model.Mapping;
 import org.dbsyncer.parser.model.Meta;
@@ -51,9 +52,12 @@ import org.dbsyncer.plugin.model.MappingStopContent;
 import org.dbsyncer.sdk.connector.ConfigValidator;
 import org.dbsyncer.sdk.connector.ConnectorInstance;
 import org.dbsyncer.sdk.connector.DefaultConnectorServiceContext;
+import org.dbsyncer.sdk.constant.AgentOffsetConstant;
 import org.dbsyncer.sdk.constant.ConfigConstant;
+import org.dbsyncer.sdk.enums.ListenerTypeEnum;
 import org.dbsyncer.sdk.enums.ModelEnum;
 import org.dbsyncer.sdk.enums.TableTypeEnum;
+import org.dbsyncer.sdk.model.CaptureRemoteTask;
 import org.dbsyncer.sdk.model.ConnectorConfig;
 import org.dbsyncer.sdk.model.MetaInfo;
 import org.dbsyncer.sdk.model.Table;
@@ -75,6 +79,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -110,9 +115,6 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
     private TaskMetaProfile taskMetaProfile;
 
     @Resource
-    private TaskDetailMetaProfile taskDetailMetaProfile;
-
-    @Resource
     private TableGroupProfile tableGroupProfile;
 
     @Resource
@@ -120,6 +122,12 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
 
     @Resource
     private ClusterService clusterService;
+
+    @Resource
+    private CaptureTaskRelProfile captureTaskRelProfile;
+
+    @Resource
+    private TaskProfile taskProfile;
 
     @Resource
     private ConnectorFactory connectorFactory;
@@ -135,8 +143,6 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
 
     @Resource
     private MappingMatchTableTask mappingMatchTableTask;
-    @Resource
-    private TaskProfile taskProfile;
 
     @Resource
     private GroupService groupService;
@@ -248,6 +254,7 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
             connectorFactory.disconnect(targetInstanceId);
 
             // 删除同步任务
+            releaseCapture(mapping);
             mappingProfile.delete(id);
             groupService.bind(null, ConfigConstant.MAPPING, id);
             resourceAclService.revokeAllForResource(ConfigConstant.MAPPING, id);
@@ -311,6 +318,7 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
         Set<String> allowedIds = resourceAclService.resolveAllowedIds(
                 params.get(UserConfigService.CURRENT_USER_NAME), ConfigConstant.MAPPING, ResourceAclActionEnum.READ.getCode());
         groupFilter = resourceAclService.applyToSearchFilter(groupFilter, allowedIds);
+        groupFilter = applyCaptureTaskFilter(groupFilter, params.get(ConfigConstant.CAPTURE_TASK_ID));
         Paging<MappingListVO> result = new Paging<>(pageNum, pageSize);
         if (groupFilter.isEmptyResult()) {
             return result;
@@ -379,6 +387,7 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
 
             try {
                 clusterService.start(mapping, false);
+                bindCaptureRel(mapping);
             } catch (Exception e) {
                 // rollback
                 preloadTemplate.changeMetaState(taskId, CommonTaskStatusEnum.READY);
@@ -398,6 +407,7 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
             }
             preloadTemplate.changeMetaState(mapping.getId(), CommonTaskStatusEnum.STOPPING);
             clusterService.stop(mapping.getId(), CommonTaskTypeEnum.MAPPING);
+            releaseCapture(mapping);
             // 发送关闭通知消息
             MappingStopContent content = new MappingStopContent();
             content.setTitle("手动停止同步任务");
@@ -603,10 +613,42 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
         Connector t = connectorProfile.getConnector(mapping.getTargetConnectorId());
         MappingVO vo = new MappingVO(s, t, metaVo);
         BeanUtils.copyProperties(mapping, vo);
+        // Agent 编辑页展示 redo 位点键（无值时补空，便于查看/修改）
+        enrichAgentSnapshotForView(mapping, metaVo);
         // 全量表列表体积大，下拉/搜索走 searchTables 分页；VO 不回传
         vo.setSourceTable(null);
         vo.setTargetTable(null);
         return vo;
+    }
+
+    /**
+     * Agent 模式：编辑页展示核心 redo 位点（scn/sequence/block）；offset/path 仅有值时展示（仅视图副本，不回写 Meta）。
+     */
+    private void enrichAgentSnapshotForView(Mapping mapping, MetaVO metaVo) {
+        if (mapping == null || mapping.getListener() == null || metaVo == null
+                || !ListenerTypeEnum.isAgent(mapping.getListener().getListenerType())) {
+            return;
+        }
+        Map<String, String> snapshot = metaVo.getSnapshot();
+        Map<String, String> view = snapshot == null ? new LinkedHashMap<>(8) : new LinkedHashMap<>(snapshot);
+        putAgentOffsetIfAbsent(view, AgentOffsetConstant.REDO_SCN);
+        putAgentOffsetIfAbsent(view, AgentOffsetConstant.REDO_SEQUENCE);
+        putAgentOffsetIfAbsent(view, AgentOffsetConstant.REDO_BLOCK);
+        removeAgentOffsetIfBlank(view, AgentOffsetConstant.REDO_OFFSET);
+        removeAgentOffsetIfBlank(view, AgentOffsetConstant.REDO_PATH);
+        metaVo.setSnapshot(view);
+    }
+
+    private static void putAgentOffsetIfAbsent(Map<String, String> snapshot, String key) {
+        if (!snapshot.containsKey(key)) {
+            snapshot.put(key, StringUtil.EMPTY);
+        }
+    }
+
+    private static void removeAgentOffsetIfBlank(Map<String, String> snapshot, String key) {
+        if (StringUtil.isBlank(snapshot.get(key))) {
+            snapshot.remove(key);
+        }
     }
 
     /**
@@ -786,6 +828,70 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
         mapping.setSourceTable(!CollectionUtils.isEmpty(mapping.getSourceTable()) ? mapping.getSourceTable() : new ArrayList<>());
         mapping.setTargetTable(!CollectionUtils.isEmpty(mapping.getTargetTable()) ? mapping.getTargetTable() : new ArrayList<>());
         return isSource ? mapping.getSourceTable() : mapping.getTargetTable();
+    }
+
+    /**
+     * 按远端采集任务筛选同步任务：查 {@code dbsyncer_capture_task_rel} 得到 taskId，再与分组/ACL 结果求交。
+     */
+    private GroupSearchFilter applyCaptureTaskFilter(GroupSearchFilter base, String captureTaskIdParam) {
+        if (base == null || base.isEmptyResult()) {
+            return base;
+        }
+        String captureTaskId = StringUtil.trim(captureTaskIdParam);
+        if (StringUtil.isBlank(captureTaskId)) {
+            return base;
+        }
+        List<CaptureTaskRel> rels = captureTaskRelProfile.listByCaptureTaskId(captureTaskId);
+        if (CollectionUtils.isEmpty(rels)) {
+            return GroupSearchFilter.EMPTY;
+        }
+        Set<String> matched = rels.stream()
+                .filter(Objects::nonNull)
+                .map(CaptureTaskRel::getTaskId)
+                .filter(StringUtil::isNotBlank)
+                .collect(Collectors.toCollection(HashSet::new));
+        if (matched.isEmpty()) {
+            return GroupSearchFilter.EMPTY;
+        }
+        if (!base.hasIdFilter()) {
+            return new GroupSearchFilter(false, new ArrayList<>(matched));
+        }
+        List<String> intersected = base.getIds().stream()
+                .filter(matched::contains)
+                .collect(Collectors.toList());
+        if (intersected.isEmpty()) {
+            return GroupSearchFilter.EMPTY;
+        }
+        return new GroupSearchFilter(false, intersected);
+    }
+
+    private void bindCaptureRel(Mapping mapping) {
+        if (mapping.getListener() == null || !ListenerTypeEnum.isAgent(mapping.getListener().getListenerType())) {
+            return;
+        }
+        String captureTaskId = StringUtil.trim(mapping.getListener().getCaptureTaskId());
+        Assert.hasText(captureTaskId, "请选择远端采集任务");
+        CaptureRemoteTask remote = taskProfile.getTask(captureTaskId, CaptureRemoteTask.class);
+        if (remote == null || !ConfigConstant.CAPTURE_REMOTE.equals(remote.getType())) {
+            throw new BizException("只能关联远端采集任务");
+        }
+        captureTaskRelProfile.removeByTaskId(mapping.getId());
+        CaptureTaskRel rel = new CaptureTaskRel();
+        rel.setCaptureTaskId(captureTaskId);
+        rel.setTaskId(mapping.getId());
+        long now = System.currentTimeMillis();
+        rel.setCreateTime(now);
+        rel.setUpdateTime(now);
+        if (!captureTaskRelProfile.add(rel)) {
+            throw new BizException("同步任务已关联采集任务");
+        }
+        // Schema 订阅与 Runtime 启停由本机 ensureRemote/releaseRemote 负责，此处只落关联表
+        Assert.hasText(StringUtil.trim(mapping.getSourceSchema()), "同步任务源 Schema 不能为空");
+    }
+
+    private void releaseCapture(Mapping mapping) {
+        // Runtime 回收由本机 releaseRemote 负责，此处只清关联表
+        captureTaskRelProfile.removeByTaskId(mapping.getId());
     }
 
     private void removeCustomTable(Mapping mapping, Map<String, String> params) {

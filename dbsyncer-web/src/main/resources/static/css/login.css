@@ -367,6 +367,62 @@ a {
     transform: translate(-50%, -50%);
     border-radius: 50%;
     border: 2px solid rgba(200, 200, 200, 0.5);
-    border-top: 2px solid black;
+    border-top: 2px solid currentColor;
     animation: rotate-loading 1s linear infinite;
+}
+
+/* 夜晚：右侧表单和页面底色跟随主题，左侧品牌区保持蓝色 */
+html[data-theme="dark"] {
+    color-scheme: dark;
+}
+
+html[data-theme="dark"] body,
+html[data-theme="dark"] .bg-gray-50 {
+    background-color: #141414;
+    color: #f0f0f0;
+}
+
+html[data-theme="dark"] .bg-white {
+    background-color: #1f1f1f;
+}
+
+html[data-theme="dark"] .text-dark {
+    color: #f0f0f0;
+}
+
+html[data-theme="dark"] .text-gray-500,
+html[data-theme="dark"] .text-gray-600 {
+    color: #8c8c8c;
+}
+
+html[data-theme="dark"] .text-gray-700 {
+    color: #c9c9c9;
+}
+
+html[data-theme="dark"] .border-gray-100 {
+    border-color: #303030;
+}
+
+html[data-theme="dark"] .border-gray-300 {
+    border-color: #424242;
+}
+
+html[data-theme="dark"] input[type="text"],
+html[data-theme="dark"] input[type="password"] {
+    background-color: #141414;
+    color: #f0f0f0;
+}
+
+html[data-theme="dark"] input::placeholder {
+    color: #8c8c8c;
+}
+
+html[data-theme="dark"] input:-webkit-autofill {
+    -webkit-text-fill-color: #f0f0f0;
+    box-shadow: 0 0 0 1000px #141414 inset;
+    caret-color: #f0f0f0;
+}
+
+html[data-theme="dark"] .shadow-2xl {
+    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.65);
 }

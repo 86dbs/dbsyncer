@@ -4,6 +4,7 @@
 package org.dbsyncer.manager.impl;
 
 import org.dbsyncer.common.enums.CommonTaskStatusEnum;
+import org.dbsyncer.common.model.ConfigModel;
 import org.dbsyncer.common.util.CollectionUtils;
 import org.dbsyncer.common.util.StringUtil;
 import org.dbsyncer.connector.base.ConnectorFactory;
@@ -13,6 +14,8 @@ import org.dbsyncer.parser.LogType;
 import org.dbsyncer.parser.MappingProfile;
 import org.dbsyncer.parser.SystemConfigProfile;
 import org.dbsyncer.parser.TaskMetaProfile;
+import org.dbsyncer.parser.TaskProfile;
+import org.dbsyncer.parser.message.NoticeStrategyRuntimeBridge;
 import org.dbsyncer.parser.model.Connector;
 import org.dbsyncer.parser.model.Mapping;
 import org.dbsyncer.parser.model.Meta;
@@ -26,11 +29,12 @@ import org.dbsyncer.plugin.impl.WeChatNoticeService;
 import org.dbsyncer.sdk.connector.ConnectorInstance;
 import org.dbsyncer.sdk.constant.ConfigConstant;
 import org.dbsyncer.sdk.enums.NoticeChannelEnum;
+import org.dbsyncer.sdk.model.CaptureLocalTask;
 import org.dbsyncer.sdk.model.NoticeConfig;
 import org.dbsyncer.sdk.model.ValidateSyncTask;
-import org.dbsyncer.parser.message.NoticeStrategyRuntimeBridge;
 import org.dbsyncer.sdk.notice.MessageService;
 import org.dbsyncer.sdk.service.ScheduledScanManager;
+import org.dbsyncer.sdk.spi.CaptureAgentService;
 import org.dbsyncer.sdk.spi.ClusterService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -71,6 +75,9 @@ public final class PreloadTemplate implements ApplicationListener<ContextRefresh
     private MappingProfile mappingProfile;
 
     @Resource
+    private TaskProfile taskProfile;
+
+    @Resource
     private ConnectorFactory connectorFactory;
 
     @Resource
@@ -94,6 +101,9 @@ public final class PreloadTemplate implements ApplicationListener<ContextRefresh
     private ClusterService clusterService;
 
     @Resource
+    private CaptureAgentService captureAgentService;
+
+    @Resource
     private ScheduledScanManager scheduledScanManager;
 
     @Override
@@ -108,10 +118,13 @@ public final class PreloadTemplate implements ApplicationListener<ContextRefresh
         // 单机/集群共用：半停态 Meta 归 READY，避免一直「停止中」
         reconcileStoppingMappingMetas();
         clusterService.init();
+        captureAgentService.init();
         if (clusterService.isStandalone()) {
             // Load connectorInstances
             loadConnectorInstance();
-            // 同步任务：按任务级 Meta 恢复 Mapping
+            // 仅恢复本地采集；远端由同步任务 ensureRemote 按需拉起并上报 min
+            launchCaptureTasks();
+            // 同步任务：按任务级 Meta 恢复 Mapping（Agent 在本机 start 路径 ensure）
             launchSyncMappings();
             //初始化定时检测任务
             scheduledScanManager.start();
@@ -217,6 +230,9 @@ public final class PreloadTemplate implements ApplicationListener<ContextRefresh
             loadConnectorInstance();
         }
         reconcileStoppingMappingMetas();
+        if (clusterService.isStandalone()) {
+            launchCaptureTasks();
+        }
         launchSyncMappings();
     }
 
@@ -257,6 +273,50 @@ public final class PreloadTemplate implements ApplicationListener<ContextRefresh
     }
 
     /**
+     * 恢复本地采集：仅续跑 Meta=RUNNING 的 captureLocal。远端不盲起。
+     */
+    private void launchCaptureTasks() {
+        if (!captureAgentService.isAvailable()) {
+            return;
+        }
+        launchRunningTasks(CaptureLocalTask.class);
+    }
+
+    private <T extends ConfigModel> void launchRunningTasks(Class<T> type) {
+        taskProfile.pageScanTasks(type, ConfigConstant.PAGE_SIZE, tasks -> {
+            if (CollectionUtils.isEmpty(tasks)) {
+                return;
+            }
+            List<String> taskIds = new ArrayList<>();
+            for (T task : tasks) {
+                if (task != null && StringUtil.isNotBlank(task.getId())) {
+                    taskIds.add(task.getId());
+                }
+            }
+            Map<String, Meta> metaMap = taskMetaProfile.getTaskMetaMap(taskIds);
+            if (CollectionUtils.isEmpty(metaMap)) {
+                return;
+            }
+            for (T task : tasks) {
+                if (task == null || StringUtil.isBlank(task.getId())) {
+                    continue;
+                }
+                Meta meta = metaMap.get(task.getId());
+                if (meta == null || meta.getState() != CommonTaskStatusEnum.RUNNING.getCode()) {
+                    continue;
+                }
+                try {
+                    captureAgentService.start(task.getId());
+                    logger.info("恢复采集任务, id={}, name={}, type={}", task.getId(), task.getName(), type.getSimpleName());
+                } catch (Exception e) {
+                    logger.error("恢复采集任务失败, id={}, name={}, type={}, err={}",
+                            task.getId(), task.getName(), type.getSimpleName(), e.getMessage(), e);
+                }
+            }
+        });
+    }
+
+    /**
      * 恢复同步驱动(Mapping)：仅续跑 Meta=RUNNING 的任务。
      * <p>STOPPING 收口见 {@link #reconcileStoppingMappingMetas()}。
      * <p>先按任务类型 {@code mapping} 分页拉取任务，再批量查任务级 Meta（{@code isTaskDetail=0}），
@@ -287,7 +347,7 @@ public final class PreloadTemplate implements ApplicationListener<ContextRefresh
                 }
                 try {
                     reConnect(mapping);
-                    // 自动恢复：CDC 监听启动失败时按配置重试
+                    // Agent 远端 ensure/release 在本机 start/stop 路径完成
                     clusterService.start(mapping, true);
                 } catch (Exception e) {
                     logger.error("恢复同步驱动失败, taskId={}, taskId={}, err={}", meta.getId(), mapping.getId(), e.getMessage(), e);

@@ -128,7 +128,7 @@ const settings = {
     watermark_x_space: 70,//水印x轴间隔
     watermark_y_space: 30,//水印y轴间隔
     watermark_color: '#aaaaaa',//水印字体颜色
-    watermark_alpha: 0.2,//水印透明度
+    watermark_alpha: 0.1,//水印透明度
     watermark_fontsize: '15px',//水印字体大小
     watermark_font: '微软雅黑',//水印字体
     watermark_width: 210,//水印宽度
@@ -137,9 +137,9 @@ const settings = {
 };
 let timestampWatermark;
 
-function watermark() {
+function watermark(force) {
     const now = Date.now();
-    if (timestampWatermark != null && now - timestampWatermark < 200) {
+    if (!force && timestampWatermark != null && now - timestampWatermark < 200) {
         return;
     }
     if (isBlank(settings.watermark_txt)) {

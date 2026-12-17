@@ -764,6 +764,12 @@ public class MySQLStorageService extends AbstractStorageService {
                 ConfigConstant.CONFIG_MODEL_CREATE_TIME, ConfigConstant.CONFIG_MODEL_UPDATE_TIME);
         List<Field> metaDailyFields = builder.getFields();
 
+        // 采集任务关联（远端采集任务 ↔ 同步任务）
+        builder.build(ConfigConstant.CONFIG_MODEL_ID,
+                ConfigConstant.CONFIG_MODEL_CREATE_TIME, ConfigConstant.CONFIG_MODEL_UPDATE_TIME,
+                ConfigConstant.CAPTURE_TASK_ID, ConfigConstant.TASK_ID);
+        List<Field> captureTaskRelFields = builder.getFields();
+
         tables.computeIfAbsent(StorageEnum.CONFIG.getType(), k -> new Executor(k, configFields, true, true));
         tables.computeIfAbsent(StorageEnum.USER.getType(), k -> new Executor(k, userFields, true, true));
         tables.computeIfAbsent(StorageEnum.CONNECTOR.getType(), k -> new Executor(k, connectorFields, true, true));
@@ -785,6 +791,7 @@ public class MySQLStorageService extends AbstractStorageService {
         tables.computeIfAbsent(StorageEnum.NOTICE_RULE.getType(), k -> new Executor(k, noticeRuleFields, true, true));
         tables.computeIfAbsent(StorageEnum.NOTICE_STRATEGY.getType(), k -> new Executor(k, noticeStrategyFields, true, true));
         tables.computeIfAbsent(StorageEnum.META_DAILY.getType(), k -> new Executor(k, metaDailyFields, true, true));
+        tables.computeIfAbsent(StorageEnum.CAPTURE_TASK_REL.getType(), k -> new Executor(k, captureTaskRelFields, true, true));
         // 建表前：新拆表齐全且 task 无 STATUS → 新版本跳过数据升级
         boolean newStorageSchema = isNewStorageSchema();
         // 创建表
@@ -1163,7 +1170,8 @@ public class MySQLStorageService extends AbstractStorageService {
                             new Field(ConfigConstant.NOTICE_STRATEGY_CRON, "VARCHAR", Types.VARCHAR),
                             new Field(ConfigConstant.NOTICE_STRATEGY_NOTICE_TYPES, "INTEGER", Types.INTEGER),
                             new Field(ConfigConstant.NOTICE_STRATEGY_REMARK, "VARCHAR", Types.VARCHAR),
-                            new Field(ConfigConstant.META_DAILY_STAT_DATE, "VARCHAR", Types.VARCHAR))
+                            new Field(ConfigConstant.META_DAILY_STAT_DATE, "VARCHAR", Types.VARCHAR),
+                            new Field(ConfigConstant.CAPTURE_TASK_ID, "VARCHAR", Types.VARCHAR))
                     .peek(field -> {
                         field.setLabelName(field.getName());
                         // 转换列下划线

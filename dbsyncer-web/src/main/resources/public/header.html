@@ -33,6 +33,28 @@
                 </ul>
             </div>
         </div>
+        <div class="dropdown flex items-center m-2" id="themeDropdown">
+            <button id="themeToggle" class="theme-trigger" type="button" title="主题" data-toggle>
+                <i id="themeModeIcon" class="fa fa-sun-o"></i>
+            </button>
+            <ul id="themeDropdownMenu" class="dropdown-menu hidden">
+                <li>
+                    <button type="button" data-theme-choice="light">
+                        <i class="fa fa-sun-o"></i> 白天
+                    </button>
+                </li>
+                <li>
+                    <button type="button" data-theme-choice="dark">
+                        <i class="fa fa-moon-o"></i> 夜晚
+                    </button>
+                </li>
+                <li>
+                    <button type="button" data-theme-choice="auto">
+                        <i class="fa fa-desktop"></i> 跟随系统
+                    </button>
+                </li>
+            </ul>
+        </div>
         <div class="dropdown flex items-center m-2">
             <button class="flex items-center text-gray-500" data-toggle>
                 <i class="fa fa-user-circle user-avatar badge-primary"></i>

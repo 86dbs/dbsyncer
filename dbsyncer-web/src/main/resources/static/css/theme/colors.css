@@ -22,7 +22,7 @@
 .bg-success { background-color: var(--success-color) !important; }
 .bg-warning { background-color: var(--warning-color) !important; }
 .bg-error { background-color: var(--error-color) !important; }
-.bg-white { background-color: #fff; }
+.bg-white { background-color: var(--bg-primary); }
 .bg-transparent { background-color: transparent; }
 
 /* 透明度背景色 */

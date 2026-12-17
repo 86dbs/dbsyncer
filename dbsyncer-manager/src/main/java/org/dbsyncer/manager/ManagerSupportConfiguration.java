@@ -5,6 +5,7 @@ package org.dbsyncer.manager;
 
 import org.dbsyncer.manager.deployment.StandaloneService;
 import org.dbsyncer.parser.impl.FullFlushServiceImpl;
+import org.dbsyncer.sdk.spi.CaptureAgentService;
 import org.dbsyncer.sdk.spi.ClusterService;
 import org.dbsyncer.sdk.spi.FullFlushService;
 import org.dbsyncer.sdk.spi.ServiceFactory;
@@ -35,6 +36,19 @@ public class ManagerSupportConfiguration {
             return spi;
         }
         return new StandaloneService();
+    }
+
+    @Bean
+    @ConditionalOnMissingBean(CaptureAgentService.class)
+    @DependsOn(value = "serviceFactory")
+    public CaptureAgentService captureAgentService() {
+        CaptureAgentService spi = serviceFactory.get(CaptureAgentService.class);
+        if (spi != null) {
+            return spi;
+        }
+        // 社区版空实现：全部走接口默认方法
+        return new CaptureAgentService() {
+        };
     }
 
     /**

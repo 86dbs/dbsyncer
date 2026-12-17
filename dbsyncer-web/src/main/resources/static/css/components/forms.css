@@ -30,7 +30,8 @@
     border: 1px solid var(--border-primary);
     border-radius: 8px;
     transition: box-shadow var(--transition-fast), border-color var(--transition-fast), background-color var(--transition-fast);
-    background-color: #fff;
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
 }
 
 .form-control:focus {

@@ -11,11 +11,11 @@
 
 /* 上传区域 */
 .upload-area {
-  border: 2px dashed rgba(22, 93, 255, 0.25);
+  border: 2px dashed var(--upload-border);
   border-radius: 12px;
   padding: 32px 24px;
   text-align: center;
-  background: linear-gradient(135deg, #f8faff 0%, #edf2ff 100%);
+  background: var(--upload-bg);
   transition: all var(--transition-fast);
   cursor: pointer;
   position: relative;
@@ -23,14 +23,14 @@
 }
 
 .upload-area:hover {
-  border-color: rgba(22, 93, 255, 0.5);
-  background: linear-gradient(135deg, #f1f6ff 0%, #e3ebff 100%);
+  border-color: var(--upload-border-hover);
+  background: var(--upload-bg-hover);
   box-shadow: 0 4px 16px rgba(22, 93, 255, 0.12);
 }
 
 .upload-area.dragover {
   border-color: var(--primary-color);
-  background: linear-gradient(135deg, #e6f0ff 0%, #d4e5ff 100%);
+  background: var(--upload-bg-drag);
   box-shadow: 0 8px 24px rgba(22, 93, 255, 0.2);
 }
 
@@ -49,7 +49,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 50%;
-  background: linear-gradient(135deg, rgba(22, 93, 255, 0.08) 0%, rgba(22, 93, 255, 0.15) 100%);
+  background: var(--upload-icon-bg);
   color: var(--primary-color);
   font-size: 32px;
   transition: all var(--transition-fast);
@@ -57,7 +57,7 @@
 
 .upload-area:hover .upload-icon {
   transform: scale(1.1);
-  background: linear-gradient(135deg, rgba(22, 93, 255, 0.15) 0%, rgba(22, 93, 255, 0.25) 100%);
+  background: var(--upload-icon-bg-hover);
 }
 
 /* 上传文本 */
@@ -147,7 +147,7 @@
   align-items: center;
   justify-content: center;
   border-radius: 8px;
-  background: linear-gradient(135deg, #f0f7ff 0%, #e6f0ff 100%);
+  background: var(--upload-item-icon-bg);
   color: var(--primary-color);
   font-size: 18px;
   flex-shrink: 0;
@@ -180,7 +180,7 @@
 .upload-item-progress {
   width: 100%;
   height: 4px;
-  background: rgba(22, 93, 255, 0.1);
+  background: var(--upload-progress-track);
   border-radius: 2px;
   overflow: hidden;
   margin-top: 4px;
@@ -188,7 +188,7 @@
 
 .upload-item-progress-bar {
   height: 100%;
-  background: linear-gradient(90deg, var(--primary-color) 0%, #4d88ff 100%);
+  background: linear-gradient(90deg, var(--primary-color) 0%, var(--primary-hover) 100%);
   border-radius: 2px;
   transition: width 0.3s ease;
 }
@@ -202,18 +202,18 @@
 .upload-item-status > *:not(:first-child) { margin-left: 8px; }
 
 .upload-item.uploading .upload-item-icon {
-  background: linear-gradient(135deg, #fff4e6 0%, #ffe7cc 100%);
-  color: #fa8c16;
+  background: var(--upload-status-warning-bg);
+  color: var(--warning-color);
 }
 
 .upload-item.success .upload-item-icon {
-  background: linear-gradient(135deg, #f0fff4 0%, #d9f7e0 100%);
-  color: #52c41a;
+  background: var(--upload-status-success-bg);
+  color: var(--success-color);
 }
 
 .upload-item.error .upload-item-icon {
-  background: linear-gradient(135deg, #fff1f0 0%, #ffccc7 100%);
-  color: #ff4d4f;
+  background: var(--upload-status-error-bg);
+  color: var(--error-color);
 }
 
 /* 状态图标 */
@@ -227,16 +227,16 @@
 }
 
 .upload-status-icon.loading {
-  color: #fa8c16;
+  color: var(--warning-color);
   animation: spin 1s linear infinite;
 }
 
 .upload-status-icon.success {
-  color: #52c41a;
+  color: var(--success-color);
 }
 
 .upload-status-icon.error {
-  color: #ff4d4f;
+  color: var(--error-color);
 }
 
 /* 删除按钮 */
@@ -257,7 +257,7 @@
 
 .upload-item-remove:hover {
   background: rgba(255, 77, 79, 0.1);
-  color: #ff4d4f;
+  color: var(--error-color);
 }
 
 /* 空状态 */

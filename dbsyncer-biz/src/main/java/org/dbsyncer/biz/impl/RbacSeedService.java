@@ -81,6 +81,12 @@ public class RbacSeedService implements ApplicationListener<ContextRefreshedEven
                 new PermissionDef("mapping:view", "查看同步任务", PermissionModuleEnum.MAPPING),
                 new PermissionDef("mapping:edit", "编辑同步任务", PermissionModuleEnum.MAPPING),
                 new PermissionDef("mapping:operate", "启停同步任务", PermissionModuleEnum.MAPPING),
+                new PermissionDef("validateSync:view", "查看订正校验", PermissionModuleEnum.VALIDATE_SYNC),
+                new PermissionDef("validateSync:edit", "编辑订正校验", PermissionModuleEnum.VALIDATE_SYNC),
+                new PermissionDef("validateSync:operate", "启停订正校验", PermissionModuleEnum.VALIDATE_SYNC),
+                new PermissionDef("databaseSync:view", "查看整库迁移", PermissionModuleEnum.DATABASE_SYNC),
+                new PermissionDef("databaseSync:edit", "编辑整库迁移", PermissionModuleEnum.DATABASE_SYNC),
+                new PermissionDef("databaseSync:operate", "启停整库迁移", PermissionModuleEnum.DATABASE_SYNC),
                 new PermissionDef("notice:view", "查看告警配置", PermissionModuleEnum.NOTICE),
                 new PermissionDef("notice:edit", "编辑告警配置", PermissionModuleEnum.NOTICE),
                 new PermissionDef("license:view", "查看授权", PermissionModuleEnum.LICENSE),
@@ -88,7 +94,11 @@ public class RbacSeedService implements ApplicationListener<ContextRefreshedEven
                 new PermissionDef("system:view", "查看系统配置", PermissionModuleEnum.SYSTEM),
                 new PermissionDef("system:edit", "编辑系统配置", PermissionModuleEnum.SYSTEM),
                 new PermissionDef("acl:view", "查看资源授权", PermissionModuleEnum.ACL),
-                new PermissionDef("acl:edit", "编辑资源授权", PermissionModuleEnum.ACL)
+                new PermissionDef("acl:edit", "编辑资源授权", PermissionModuleEnum.ACL),
+                new PermissionDef("captureLocal:view", "查看本地采集", PermissionModuleEnum.CAPTURE_LOCAL),
+                new PermissionDef("captureLocal:edit", "编辑本地采集", PermissionModuleEnum.CAPTURE_LOCAL),
+                new PermissionDef("captureRemote:view", "查看远端采集", PermissionModuleEnum.CAPTURE_REMOTE),
+                new PermissionDef("captureRemote:edit", "编辑远端采集", PermissionModuleEnum.CAPTURE_REMOTE)
         );
     }
 

@@ -28,7 +28,7 @@ public final class OracleStringType extends StringType {
 
     private enum TypeEnum {
 
-        CHAR("CHAR"), NCHAR("NCHAR"), VARCHAR2("VARCHAR2"), NVARCHAR2("NVARCHAR2"), CLOB("CLOB"), NCLOB("NCLOB"), LONG("LONG"), ROWID("ROWID"), UROWID("UROWID");
+        CHAR("CHAR"), NCHAR("NCHAR"), VARCHAR2("VARCHAR2"), NVARCHAR2("NVARCHAR2"), CLOB("CLOB"), NCLOB("NCLOB"), LONG("LONG"), ROWID("ROWID"), UROWID("UROWID"), XMLTYPE("XMLTYPE"), SQLXML("SQLXML");
 
         private final String value;
 
