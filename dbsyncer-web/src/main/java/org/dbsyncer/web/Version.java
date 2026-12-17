@@ -28,6 +28,7 @@ public class Version {
     public static final Version V_2_1_5 = new Version(20_01_05_2026_10_30_01L);
     public static final Version V_2_1_6 = new Version(20_01_06_2026_11_18_00L);
     public static final Version V_2_1_7 = new Version(20_01_06_2026_12_17_00L);
+    public static final Version CURRENT = new Version(20_01_06_2026_12_17_00L);
 
     public Version(long version) {
         this.version = version;
