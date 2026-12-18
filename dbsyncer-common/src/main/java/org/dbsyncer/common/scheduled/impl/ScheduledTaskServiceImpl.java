@@ -58,12 +58,16 @@ public class ScheduledTaskServiceImpl implements ScheduledTaskService, Disposabl
 
     @Override
     public void stop(String key) {
-        ScheduledFuture job = map.get(key);
-        if (null != job) {
-            job.cancel(true);
-            map.remove(key);
-            logger.info("Stopped task [{}]", key);
-        }
+        stop(key, true);
+    }
+
+    @Override
+    public void stop(String key, boolean mayInterruptIfRunning) {
+        map.computeIfPresent(key, (k, job) -> {
+            job.cancel(mayInterruptIfRunning);
+            logger.info("Stopped task [{}]", k);
+            return null;
+        });
     }
 
     private void apply(String key, ScheduledFutureMapper scheduledFutureMapper) {

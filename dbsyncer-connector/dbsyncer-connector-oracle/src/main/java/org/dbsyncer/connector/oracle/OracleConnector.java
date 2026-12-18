@@ -265,6 +265,12 @@ public class OracleConnector extends AbstractDatabaseConnector {
 
     @Override
     public boolean buildCustom(List<String> fs, Field field) {
+        // 在 Oracle 会话内转换本地时区，并保留小数秒精度。
+        if (field != null && "TIMESTAMP(6) WITH LOCAL TIME ZONE".equalsIgnoreCase(field.getTypeName())) {
+            String name = buildWithQuotation(field.getName());
+            fs.add(String.format("CAST(%s AS TIMESTAMP(6)) AS %s", name, name));
+            return true;
+        }
         if (isXmlType(field)) {
             fs.add(buildXmlTypeSelectExpression(field));
             return true;

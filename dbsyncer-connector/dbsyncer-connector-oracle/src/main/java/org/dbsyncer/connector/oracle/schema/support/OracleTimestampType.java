@@ -3,11 +3,15 @@
  */
 package org.dbsyncer.connector.oracle.schema.support;
 
+import oracle.sql.TIMESTAMP;
+import oracle.sql.TIMESTAMPLTZ;
+import org.dbsyncer.sdk.SdkException;
 import org.dbsyncer.common.util.DateFormatUtil;
 import org.dbsyncer.sdk.model.Field;
 import org.dbsyncer.sdk.schema.support.TimestampType;
 
 import java.sql.Date;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.util.Arrays;
 import java.util.Set;
@@ -42,6 +46,14 @@ public final class OracleTimestampType extends TimestampType {
 
     @Override
     protected Timestamp merge(Object val, Field field) {
+        if (val instanceof TIMESTAMPLTZ) {
+            // 自定义查询可能直接返回 LTZ。此处没有会话连接，只能保留数据库时区下的日期时间。
+            try {
+                return TIMESTAMP.toTimestamp(((TIMESTAMPLTZ) val).getBytes());
+            } catch (SQLException e) {
+                throw new SdkException("Failed to decode TIMESTAMPLTZ for " + field.getName(), e);
+            }
+        }
         if (val instanceof String) {
             Timestamp timestamp = DateFormatUtil.stringToTimestamp((String) val);
             if (null != timestamp) {
