@@ -24,4 +24,7 @@ public interface ScheduledTaskService {
     void start(long period, ScheduledTaskJob job);
 
     void stop(String key);
+
+    /** 自然完成传 false，仅取消后续调度，允许当前回调完成资源清理。 */
+    void stop(String key, boolean mayInterruptIfRunning);
 }

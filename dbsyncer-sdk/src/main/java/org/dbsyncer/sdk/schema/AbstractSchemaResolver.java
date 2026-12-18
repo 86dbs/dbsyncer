@@ -76,7 +76,7 @@ public abstract class AbstractSchemaResolver implements SchemaResolver {
         if (dataType != null) {
             return dataType.mergeValue(val, field);
         }
-        throw new SdkException(String.format("%s does not support type [%s] merge into [%s], val [%s]", getClass().getSimpleName(), val.getClass(), field.getTypeName(), val));
+        throw new SdkException(String.format("%s does not support type [%s] merge into [%s(%s)]", getClass().getSimpleName(), val == null ? "null" : val.getClass().getName(), field.getName(), field.getTypeName()));
     }
 
     @Override
@@ -85,7 +85,7 @@ public abstract class AbstractSchemaResolver implements SchemaResolver {
         if (dataType != null) {
             return dataType.convertValue(val, field);
         }
-        throw new SdkException(String.format("%s does not support type [%s] convert to [%s], val [%s]", getClass().getSimpleName(), val.getClass(), field.getTypeName(), val));
+        throw new SdkException(String.format("%s does not support type [%s] convert to [%s(%s)]", getClass().getSimpleName(), val == null ? "null" : val.getClass().getName(), field.getName(), field.getTypeName()));
     }
 
     @Override

@@ -17,6 +17,7 @@ import org.dbsyncer.connector.oracle.schema.support.OracleDecimalType;
 import org.dbsyncer.connector.oracle.schema.support.OracleDoubleType;
 import org.dbsyncer.connector.oracle.schema.support.OracleFloatType;
 import org.dbsyncer.connector.oracle.schema.support.OracleIntType;
+import org.dbsyncer.connector.oracle.schema.support.OracleIntervalType;
 import org.dbsyncer.connector.oracle.schema.support.OracleLongType;
 import org.dbsyncer.connector.oracle.schema.support.OracleStringType;
 import org.dbsyncer.connector.oracle.schema.support.OracleTimestampType;
@@ -50,6 +51,7 @@ public class OracleSchemaResolver extends AbstractDatabaseSchemaResolver {
             new OracleDoubleType(),
             new OracleFloatType(),
             new OracleIntType(),
+            new OracleIntervalType(),
             new OracleLongType(),
             new OracleStringType(),
             new OracleTimestampType())
