@@ -56,7 +56,7 @@
             <button id="tableGroupDelBtn" type="button" class="btn btn-outline" disabled="disabled">
                 <i class="fa fa-trash"></i> 删除
             </button>
-            <button id="refreshTableBtn" type="button" class="btn btn-outline" th:title="刷新数据源和目标源表" onclick="bindTableRefresh()">
+            <button id="refreshTableBtn" type="button" class="btn btn-outline" th:title="刷新数据源和目标源表">
                 <span class="fa fa-refresh"></span>刷新表
             </button>
         </div>
@@ -117,7 +117,7 @@
         });
     }
 
-    function syncTargetSelectionBySource(sourceNames, targetTableSelect) {
+    function syncTargetSelectionBySource(sourceNames, targetTableSelect, isCurrent) {
         if (!Array.isArray(sourceNames) || sourceNames.length === 0) {
             targetTableSelect.setValues([]);
             return;
@@ -129,8 +129,11 @@
             pageSize: Math.max(50, sourceNames.length * 2),
             searchKey: '',
             tableNames: sourceNames.join('|'),
-            exclude: 1
+            exclude: targetTableSelect.getExclude()
         }, function(res) {
+            if (!isCurrent()) {
+                return;
+            }
             if (res.success !== true) {
                 bootGrowl(res.message || "加载目标表失败", "danger");
                 return;
@@ -156,7 +159,7 @@
             targetTableSelect.setData(mergedData);
 
             const targetNameMap = {}; // key=UPPERCASE_NAME, value=real_value
-            mergedData.forEach(function(item) {
+            targetData.forEach(function(item) {
                 if (item && item.value) {
                     targetNameMap[String(item.value).toUpperCase()] = item.value;
                 }
@@ -183,6 +186,7 @@
      * @returns {*}
      */
     function bindTableSelect(selector, type, onChange, excludeMode) {
+        let revision = 0;
         let currentExclude = excludeMode === '1' ? 1 : 0;
         let selectApi = null;
         selectApi = selector.dbSelect({
@@ -191,6 +195,7 @@
             pageSize: 50,
             keywordDebounceMs: 300,
             loadOptions: function(query, onSuccess, onError) {
+                const requestedRevision = revision;
                 doPoster("/validate-sync/searchTables", {
                     id: $("#taskId").val(),
                     type: type,
@@ -199,6 +204,12 @@
                     searchKey: query.searchKey || '',
                     exclude: currentExclude
                 }, function (res) {
+                    // 映射变化时旧请求可能仍在加载，先释放 dbSelect 的加载锁再重新查询。
+                    if (requestedRevision !== revision) {
+                        onError();
+                        selectApi.reloadRemote('');
+                        return;
+                    }
                     if (res.success === true) {
                         const paging = res.data || {};
                         const converted = convertPagingToSelectData(paging);
@@ -227,20 +238,25 @@
                     text: '取消过滤',
                     callback: function(values) {
                         currentExclude = 1;
-                        selectApi.reloadRemote('');
+                        selectApi.refreshTables();
                         bootGrowl("取消过滤成功!", "success");
                     }
                 }
             ]
         });
+        selectApi.getExclude = () => currentExclude;
+        selectApi.refreshTables = function () {
+            revision++;
+            selectApi.reloadRemote('');
+        };
         return selectApi;
     }
 
-    // 绑定刷新下拉表事件（仅刷新库表缓存，下拉远程搜索会拿到最新表，无需整页重载）
-    function bindTableRefresh() {
+    function bindTableRefresh(refreshSelectors) {
         let id = $("#taskId").val();
         doPoster("/validate-sync/refreshTables", {'id': id}, function (data) {
             if (data.success === true) {
+                refreshSelectors();
                 bootGrowl("刷新表成功!", "success");
             } else {
                 bootGrowl(data.message, "danger");
@@ -249,7 +265,7 @@
     }
 
     // 绑定添加表映射关系事件
-    function bindTableGroupAdd(sourceSelector, targetSelector){
+    function bindTableGroupAdd(sourceSelector, targetSelector, refreshSelectors){
         $("#tableGroupAddBtn").unbind("click").bind('click', function (e) {
             let sTables = sourceSelector.getValues();
             let sLen = sTables.length;
@@ -290,6 +306,7 @@
                     if (targetSelector && typeof targetSelector.setValues === 'function') {
                         targetSelector.setValues([], true);
                     }
+                    refreshSelectors();
                     refreshTableGroupList();
                 } else {
                     bootGrowl(data.message, "danger");
@@ -299,7 +316,7 @@
     }
 
     // 绑定删除表关系点击事件
-    function bindTableGroupRemove() {
+    function bindTableGroupRemove(refreshSelectors) {
         $("#tableGroupDelBtn").unbind("click").click(function () {
             const ids = [];
             $(".tableGroupCheckbox").each(function(){
@@ -319,6 +336,7 @@
                     $btn.html(originalText).prop('disabled', false);
                     if (response.success === true) {
                         bootGrowl("删除映射关系成功!", "success");
+                        refreshSelectors();
                         refreshTableGroupList();
                     } else {
                         bootGrowl(response.message, "danger");
@@ -488,14 +506,22 @@
     $(document).ready(function() {
         const excludeMode = new URLSearchParams(window.location.search).get('exclude');
         // 绑定下拉选择事件自动匹配相似表事件：源表勾选后精准同步目标表同名项
+        let matchRevision = 0;
         let targetTableSelect = bindTableSelect($('#target_table_select'), 'target', null, excludeMode);
         let sourceTableSelect = bindTableSelect($('#source_table_select'), 'source', function() {
-            syncTargetSelectionBySource(sourceTableSelect.getValues(), targetTableSelect);
+            const request = ++matchRevision;
+            syncTargetSelectionBySource(sourceTableSelect.getValues(), targetTableSelect, () => request === matchRevision);
         }, excludeMode);
         // 绑定多值输入框事件
         initMultipleInputTags();
         // 绑定添加表映射关系事件
-        bindTableGroupAdd(sourceTableSelect, targetTableSelect);
+        function refreshSelectors() {
+            matchRevision++;
+            sourceTableSelect.refreshTables();
+            targetTableSelect.refreshTables();
+        }
+        bindTableGroupAdd(sourceTableSelect, targetTableSelect, refreshSelectors);
+        $('#refreshTableBtn').on('click', () => bindTableRefresh(refreshSelectors));
         // 渲染搜索输入框（仅首次有数据时创建一次）并同步列表显隐
         let searchInited = false;
         function syncTableGroupListUi(pagination, taskId) {
@@ -544,7 +570,7 @@
                 // 绑定表关系点击事件
                 bindMappingTableGroupListClick();
                 // 绑定删除表映射关系事件
-                bindTableGroupRemove();
+                bindTableGroupRemove(refreshSelectors);
                 // 绑定复选框多选或单选事件
                 bindTableGroupCheckbox();
             }
