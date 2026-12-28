@@ -1,0 +1,22 @@
+<section xmlns:th="http://www.thymeleaf.org" th:fragment="content" id="asmConfig" class="mt-5" hidden>
+    <h4 class="font-medium">ASM 连接配置</h4>
+    <p class="text-sm text-tertiary mt-1">源库地址填写业务 PDB 服务。以下账号通过 JDBC Thin 以 SYSDBA 身份连接 ASM，读取 Redo。</p>
+    <div class="grid grid-cols-2 mt-5">
+        <div class="form-item">
+            <label class="form-label" for="asmUsername">ASM 用户名<strong class="text-primary">*</strong></label>
+            <input id="asmUsername" name="asmUsername" class="form-control" type="text" disabled required
+                   th:value="${task?.asmUsername}" autocomplete="off">
+        </div>
+        <div class="form-item">
+            <label class="form-label" for="asmPassword">ASM 密码<strong class="text-primary" th:if="${task?.asmJdbcUrl == null}">*</strong></label>
+            <input id="asmPassword" name="asmPassword" class="form-control" type="password" disabled
+                   th:required="${task?.asmJdbcUrl == null}" autocomplete="new-password"
+                   th:placeholder="${task?.asmJdbcUrl == null ? '请输入 ASM 密码' : '不修改请留空，更换地址或用户名需重填'}">
+        </div>
+    </div>
+    <div class="form-item mt-5">
+        <label class="form-label" for="asmJdbcUrl">ASM JDBC URL<strong class="text-primary">*</strong></label>
+        <input id="asmJdbcUrl" name="asmJdbcUrl" class="form-control" type="text" disabled required
+               th:value="${task?.asmJdbcUrl}" placeholder="jdbc:oracle:thin:@//host:1521/+ASM">
+    </div>
+</section>
