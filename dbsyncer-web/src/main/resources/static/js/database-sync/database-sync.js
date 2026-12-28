@@ -245,8 +245,8 @@
 
     function isOracleConnector(connectorId) {
         const type = normalizeConnectorType(getConnectorTypeById(connectorId));
-        // 达梦 / OceanBaseOracle 与 Oracle 一样以 Schema(用户) 为命名空间，无独立库列表
-        return type === 'oracle' || type === 'dameng' || type === 'oceanbaseoracle';
+        // 达梦 / OceanBaseOracle 与 Oracle 一样以 Schema(用户) 为命名空间，无独立库列表；GBase 8t 库名即 Schema
+        return type === 'oracle' || type === 'dameng' || type === 'oceanbaseoracle' || type === 'gbase';
     }
 
     function isOracleSourceConnector() {

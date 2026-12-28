@@ -145,8 +145,8 @@ function resolveConnectorType($connector, connectorId) {
 
 function isOracleConnector($connector, connectorId) {
     const type = resolveConnectorType($connector, connectorId);
-    // 达梦 / OceanBaseOracle 与 Oracle 一样以 Schema(用户) 为命名空间，无独立库列表
-    return type && ['oracle', 'dameng', 'oceanbaseoracle'].indexOf(String(type).toLowerCase()) >= 0;
+    // 达梦 / OceanBaseOracle / GBase 8t 与 Oracle 一样以 Schema(用户/库) 为命名空间，无独立库列表
+    return type && ['oracle', 'dameng', 'oceanbaseoracle', 'gbase'].indexOf(String(type).toLowerCase()) >= 0;
 }
 
 function toggleDatabaseFieldVisibility($database, hide) {

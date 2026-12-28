@@ -19,6 +19,7 @@
         <module>dbsyncer-connector-file</module>
         <module>dbsyncer-connector-gaussdb</module>
         <module>dbsyncer-connector-gaussdb-mysql</module>
+        <module>dbsyncer-connector-gbase</module>
         <module>dbsyncer-connector-h2</module>
         <module>dbsyncer-connector-http</module>
         <module>dbsyncer-connector-kafka</module>
