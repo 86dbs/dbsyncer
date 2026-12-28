@@ -24,6 +24,8 @@ public final class GBaseConfigValidator extends AbstractDataBaseConfigValidator 
     @Override
     public void modify(AbstractDatabaseConnector connectorService, DatabaseConfig connectorConfig, Map<String, String> params) {
         super.modify(connectorService, connectorConfig, params);
+        Assert.hasText(connectorConfig.getDatabase(), "GBase database is empty.");
+        connectorConfig.setDatabase(connectorConfig.getDatabase().trim());
         String driverClassName = connectorConfig.getDriverClassName();
         if (StringUtil.isBlank(driverClassName)) {
             driverClassName = GBaseConfigConstant.INFORMIX_DRIVER;
@@ -35,7 +37,7 @@ public final class GBaseConfigValidator extends AbstractDataBaseConfigValidator 
 
         String serverName = params.get(GBaseConfigConstant.SERVER_NAME);
         Assert.hasText(serverName, "GBase serverName is empty.");
-        connectorConfig.getExtInfo().setProperty(GBaseConfigConstant.SERVER_NAME, serverName);
+        connectorConfig.getExtInfo().setProperty(GBaseConfigConstant.SERVER_NAME, serverName.trim());
 
         // 按选定驱动重建 URL，保证 driverClassName 与 URL 前缀匹配
         connectorConfig.setUrl(connectorService.buildJdbcUrl(connectorConfig, connectorConfig.getDatabase()));

@@ -30,7 +30,8 @@
                     <label class="form-label">类型</label>
                     <div class="form-control-area">
                         <select id="connectorType" name="connectorType" class="form-control">
-                            <option th:value="Oracle" th:text="Oracle"></option>
+                            <option value="Oracle">Oracle</option>
+                            <option value="Oracle-RAC" th:selected="${task.connectorType == 'Oracle-RAC'}">Oracle-RAC</option>
                         </select>
                     </div>
                 </div>
@@ -103,6 +104,7 @@
                 <label class="form-label" for="jdbcUrl">源库 JDBC URL<strong class="text-primary">*</strong></label>
                 <input id="jdbcUrl" name="jdbcUrl" class="form-control" type="text" required th:value="${task.jdbcUrl}">
             </div>
+            <div th:replace="capture/local/asm :: content"></div>
         </form>
         <!-- 为类型 dbSelect 下拉预留高度，避免被 form-container 裁切 -->
         <div class="blank-block-md"></div>

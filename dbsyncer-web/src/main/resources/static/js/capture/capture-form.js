@@ -37,6 +37,16 @@
             }
         }
 
+        var $asm = $('#asmConfig');
+        if ($asm.length) {
+            var updateAsmConfig = function () {
+                var enabled = $connectorType.val() === 'Oracle-RAC';
+                $asm.prop('hidden', !enabled).find('input').prop('disabled', !enabled);
+            };
+            $('#captureTaskForm').on('dbselect:change change', updateAsmConfig);
+            updateAsmConfig();
+        }
+
         $copySecretBtn.off('click').on('click', function () {
             var text = $agentSecret.val();
             if (typeof isBlank === 'function' ? isBlank(text) : !text) {

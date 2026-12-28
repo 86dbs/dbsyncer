@@ -5,7 +5,6 @@ package org.dbsyncer.connector.gbase;
 
 import org.dbsyncer.common.model.Result;
 import org.dbsyncer.common.util.CollectionUtils;
-import org.dbsyncer.common.util.NumberUtil;
 import org.dbsyncer.common.util.StringUtil;
 import org.dbsyncer.connector.gbase.constant.GBaseConfigConstant;
 import org.dbsyncer.connector.gbase.schema.GBaseSchemaResolver;
@@ -21,7 +20,6 @@ import org.dbsyncer.sdk.connector.database.Database;
 import org.dbsyncer.sdk.connector.database.DatabaseConnectorInstance;
 import org.dbsyncer.sdk.constant.ConnectorConstant;
 import org.dbsyncer.sdk.enums.ListenerTypeEnum;
-import org.dbsyncer.sdk.enums.SqlBuilderEnum;
 import org.dbsyncer.sdk.enums.TableTypeEnum;
 import org.dbsyncer.sdk.listener.DatabaseQuartzListener;
 import org.dbsyncer.sdk.listener.Listener;
@@ -36,6 +34,9 @@ import org.dbsyncer.sdk.schema.SchemaResolver;
 import org.dbsyncer.sdk.util.PrimaryKeyUtil;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
+import java.sql.ResultSet;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -43,6 +44,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -61,29 +65,22 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
     private static final String QUERY_TABLES = "SELECT t.tabname AS table_name, "
             + "CASE WHEN t.tabtype = 'V' THEN 'VIEW' ELSE 'TABLE' END AS table_type "
             + "FROM systables t "
-            + "WHERE t.tabid > 99 AND t.tabtype IN ('T', 'V', 'P') "
-            + "ORDER BY t.tabname";
+            + "WHERE t.tabid > 99 AND t.tabtype IN ('T', 'V', 'P') ";
 
-    private static final String QUERY_DATABASES = "SELECT name FROM sysmaster:informix.sysdatabases "
+    private static final String QUERY_DATABASES = "SELECT name FROM sysmaster:sysdatabases "
             + "WHERE name NOT IN ('sysmaster', 'sysutils', 'sysadmin', 'sysuser', 'sysmgid') "
             + "ORDER BY name";
 
-    private static final String QUERY_DATABASE_EXISTS = "SELECT COUNT(1) FROM sysmaster:informix.sysdatabases WHERE name = ?";
+    private static final String QUERY_DATABASE_EXISTS = "SELECT COUNT(1) FROM sysmaster:sysdatabases WHERE name = ?";
 
-    private static final String QUERY_TABLE_COLUMNS = "SELECT c.colname, c.coltype FROM systables t "
-            + "JOIN syscolumns c ON c.tabid = t.tabid "
-            + "WHERE t.tabname = ? ORDER BY c.colno";
+    private static final Pattern SELECT_PREFIX = Pattern.compile(
+            "(?is)^(?:\\s++|/\\*.*?\\*/|--[^\\r\\n]*[\\r\\n])*SELECT\\b");
 
     private final GBaseConfigValidator configValidator = new GBaseConfigValidator();
     private final GBaseSchemaResolver schemaResolver = new GBaseSchemaResolver();
     private final Set<String> systemDatabases = Stream.of(GBaseConfigConstant.SYSTEM_DATABASES)
             .map(name -> name.toLowerCase(Locale.ROOT))
             .collect(Collectors.toSet());
-
-    /**
-     * 分页大小与页码由 reader 上下文在调用 reader 时提供，SQL 构建阶段读取。
-     */
-    private final ThreadLocal<int[]> pageState = ThreadLocal.withInitial(() -> new int[]{1, 1000});
 
     @Override
     public String getConnectorType() {
@@ -106,6 +103,11 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
             return new DatabaseQuartzListener();
         }
         return null;
+    }
+
+    @Override
+    public String buildWithQuotation(String name) {
+        return "\"" + name.replace("\"", "\"\"") + "\"";
     }
 
     @Override
@@ -151,36 +153,39 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
         });
     }
 
-    /**
-     * Informix JDBC 连接的 schema 即库名；切换 catalog 时使用目标库重建连接。
-     */
+    @Override
+    protected String resolveSchemaOrCatalog(CommandConfig config) {
+        return config == null || StringUtil.isBlank(config.getSchema()) ? StringUtil.EMPTY : config.getSchema();
+    }
+
     @Override
     public ConnectorInstance connect(DatabaseConfig config, ConnectorServiceContext context) {
-        String catalog = context.getCatalog();
-        if (StringUtil.isNotBlank(catalog)) {
-            DatabaseConfig effectiveConfig = copyDatabaseConfig(config);
-            effectiveConfig.setDatabase(catalog);
-            effectiveConfig.setUrl(buildJdbcUrl(effectiveConfig, catalog));
-            return new DatabaseConnectorInstance(effectiveConfig, catalog, catalog);
-        }
-        return super.connect(config, context);
+        return openDatabase(config, context.getCatalog(), context.getSchema());
+    }
+
+    private DatabaseConnectorInstance openDatabase(DatabaseConfig config, String catalog, String schema) {
+        DatabaseConfig effective = copyDatabaseConfig(config);
+        String database = StringUtil.getIfBlank(catalog, config.getDatabase());
+        effective.setDatabase(database);
+        effective.setUrl(buildJdbcUrl(effective, database));
+        // SQL 使用双引号标识符，旧配置也需要启用此选项。
+        effective.getProperties().setProperty("DELIMIDENT", "Y");
+        return new DatabaseConnectorInstance(effective, catalog, schema);
     }
 
     @Override
     public List<Table> getTable(DatabaseConnectorInstance connectorInstance, ConnectorServiceContext context) {
-        String database = StringUtil.isNotBlank(context.getCatalog())
-                ? context.getCatalog()
-                : connectorInstance.getCatalog();
-        if (StringUtil.isBlank(database)) {
-            return Collections.emptyList();
-        }
-        DatabaseConfig effectiveConfig = copyDatabaseConfig(connectorInstance.getConfig());
-        effectiveConfig.setDatabase(database);
-        effectiveConfig.setUrl(buildJdbcUrl(effectiveConfig, database));
-        DatabaseConnectorInstance dbInstance = new DatabaseConnectorInstance(effectiveConfig, database, database);
+        String database = context.getCatalog();
+        boolean switchDatabase = StringUtil.isNotBlank(database)
+                && !database.equals(connectorInstance.getConfig().getDatabase());
+        DatabaseConnectorInstance dbInstance = switchDatabase
+                ? openDatabase(connectorInstance.getConfig(), database, context.getSchema()) : connectorInstance;
         try {
             return dbInstance.execute(databaseTemplate -> {
-                List<Map<String, Object>> rows = databaseTemplate.queryForList(QUERY_TABLES);
+                String owner = context.getSchema();
+                List<Map<String, Object>> rows = StringUtil.isBlank(owner)
+                        ? databaseTemplate.queryForList(QUERY_TABLES + "ORDER BY t.tabname")
+                        : databaseTemplate.queryForList(QUERY_TABLES + "AND t.owner = ? ORDER BY t.tabname", owner);
                 if (CollectionUtils.isEmpty(rows)) {
                     return Collections.emptyList();
                 }
@@ -201,7 +206,9 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
                 return tables;
             });
         } finally {
-            dbInstance.close();
+            if (switchDatabase) {
+                dbInstance.close();
+            }
         }
     }
 
@@ -236,79 +243,59 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
         if (sourceInstance == null || StringUtil.isBlank(sourceTableName)) {
             return StringUtil.EMPTY;
         }
-        List<Map<String, Object>> rows = sourceInstance.execute(databaseTemplate ->
-                databaseTemplate.queryForList(QUERY_TABLE_COLUMNS, unquoteIdentifier(sourceTableName)));
-        if (CollectionUtils.isEmpty(rows)) {
-            return StringUtil.EMPTY;
-        }
-        List<String> definitions = new ArrayList<>(rows.size());
-        for (Map<String, Object> row : rows) {
-            Object colName = row.get("colname");
-            Object colType = row.get("coltype");
-            if (colName == null || colType == null) {
-                continue;
+        String table = unquoteIdentifier(sourceTableName);
+        return sourceInstance.execute(template -> {
+            DatabaseMetaData md = template.getSimpleConnection().getConnection().getMetaData();
+            String catalog = sourceInstance.getConfig().getDatabase();
+            String owner = sourceInstance.getSchema();
+            List<String> definitions = new ArrayList<>();
+            try (ResultSet columns = md.getColumns(catalog, owner, table, null)) {
+                while (columns.next()) {
+                    // 下划线是 JDBC 元数据查询中的通配符。
+                    if (!table.equals(columns.getString("TABLE_NAME"))) {
+                        continue;
+                    }
+                    String schema = columns.getString("TABLE_SCHEM");
+                    if (StringUtil.isBlank(owner)) {
+                        owner = schema;
+                    } else if (schema != null && !owner.equals(schema)) {
+                        throw new GBaseException("Ambiguous GBase table: " + table);
+                    }
+                    String name = columns.getString("COLUMN_NAME");
+                    Field field = new Field(name, columns.getString("TYPE_NAME"), columns.getInt("DATA_TYPE"),
+                            false, columns.getInt("COLUMN_SIZE"), columns.getInt("DECIMAL_DIGITS"));
+                    String definition = buildWithQuotation(name) + " " + columnType(field);
+                    if (columns.getInt("NULLABLE") == DatabaseMetaData.columnNoNulls) {
+                        definition += " NOT NULL";
+                    }
+                    definitions.add(definition);
+                }
             }
-            definitions.add(buildWithQuotation(String.valueOf(colName)) + " "
-                    + resolveColumnTypeName(String.valueOf(colName), NumberUtil.toInt(String.valueOf(colType))));
-        }
-        return StringUtil.join(definitions, StringUtil.COMMA);
+            if (definitions.isEmpty()) {
+                return StringUtil.EMPTY;
+            }
+            Map<Integer, String> keys = new TreeMap<>();
+            try (ResultSet pk = md.getPrimaryKeys(catalog, owner, table)) {
+                while (pk.next()) {
+                    keys.put(pk.getInt("KEY_SEQ"), buildWithQuotation(pk.getString("COLUMN_NAME")));
+                }
+            }
+            if (!keys.isEmpty()) {
+                definitions.add("PRIMARY KEY (" + String.join(", ", keys.values()) + ")");
+            }
+            return String.join(", ", definitions);
+        });
     }
 
-    /**
-     * Informix systables.syscolumns.coltype 低位是基础 SQL 类型码。
-     */
-    private String resolveColumnTypeName(String columnName, int colType) {
-        switch (colType & 0xFF) {
-            case 0:
-                return "CHAR";
-            case 1:
-                return "SMALLINT";
-            case 2:
-                return "INTEGER";
-            case 3:
-                return "FLOAT";
-            case 4:
-                return "SMALLFLOAT";
-            case 5:
-                return "DECIMAL";
-            case 6:
-                return "SERIAL";
-            case 7:
-                return "DATE";
-            case 8:
-                return "MONEY";
-            case 10:
-                return "DATETIME";
-            case 11:
-                return "BYTE";
-            case 12:
-                return "TEXT";
-            case 13:
-                return "VARCHAR";
-            case 14:
-                return "INTERVAL";
-            case 15:
-                return "NCHAR";
-            case 16:
-                return "NVARCHAR";
-            case 17:
-                return "BIGINT";
-            case 18:
-                return "BIGSERIAL";
-            case 19:
-                return "LVARCHAR";
-            case 20:
-                return "BLOB";
-            case 21:
-                return "CLOB";
-            case 22:
-                return "BOOLEAN";
-            case 23:
-                return "BSON";
-            case 24:
-                return "JSON";
+    String columnType(Field field) {
+        String raw = field.getTypeName().trim().toUpperCase(Locale.ROOT);
+        switch (raw) {
+            case "SERIAL":
+            case "SERIAL8":
+            case "BIGSERIAL":
+                return raw;
             default:
-                throw new GBaseException("Unsupported GBase column type code " + colType + " for column " + columnName);
+                return formatPhysicalType(field);
         }
     }
 
@@ -325,24 +312,11 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
         return "DROP TABLE IF EXISTS " + buildWithQuotation(tableName);
     }
 
-    /**
-     * Informix 的 SKIP/FIRST 必须位于 SELECT 投影列表（SELECT 关键字之后），
-     * 且不支持 ? 参数占位，因此分页大小/偏移量以非负整数直接拼入 SQL。
-     */
     @Override
     public String getPageSql(PageSql config) {
-        int[] state = pageState.get();
-        int pageSize = Math.max(state[0], 1);
-        int pageIndex = Math.max(state[1], 1);
-        int offset = (pageIndex - 1) * pageSize;
-        StringBuilder sql = new StringBuilder(config.getQuerySql());
+        StringBuilder sql = pageQuery(config);
         appendOrderByPrimaryKeys(sql, config);
-        return injectSkipFirst(sql.toString(), offset, pageSize);
-    }
-
-    @Override
-    public Object[] getPageArgs(ReaderContext context) {
-        return new Object[0];
+        return sql.toString();
     }
 
     @Override
@@ -350,78 +324,62 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
         if (!PrimaryKeyUtil.isSupportedCursor(config.getFields())) {
             return StringUtil.EMPTY;
         }
-        int pageSize = Math.max(pageState.get()[0], 1);
-        StringBuilder sql = new StringBuilder(config.getQuerySql());
+        StringBuilder sql = pageQuery(config);
         buildCursorConditionAndOrderBy(sql, config);
-        return injectSkipFirst(sql.toString(), 0, pageSize);
+        return sql.toString();
+    }
+
+    private StringBuilder pageQuery(PageSql config) {
+        String sql = config.getQuerySql();
+        Matcher select = SELECT_PREFIX.matcher(sql);
+        if (!select.find()) {
+            throw new GBaseException("GBase pagination requires a SELECT query.");
+        }
+        return new StringBuilder(sql).insert(select.end(), " SKIP ? FIRST ?");
+    }
+
+    @Override
+    public Object[] getPageArgs(ReaderContext context) {
+        return pageArgs(context, (context.getPageIndex() - 1L) * context.getPageSize(), null);
     }
 
     @Override
     public Object[] getPageCursorArgs(ReaderContext context) {
-        Object[] cursors = context.getCursors();
-        if (null == cursors || cursors.length == 0) {
-            return new Object[0];
-        }
-        Object[] cursorArgs = buildCursorArgs(cursors);
-        return cursorArgs == null ? new Object[0] : cursorArgs;
+        return pageArgs(context, 0, context.getCursors());
     }
 
-    /**
-     * 划界探点：SKIP/FIRST 已内联为字面量，只需传入游标条件参数。
-     */
+    private Object[] pageArgs(ReaderContext context, long offset, Object[] cursors) {
+        if (offset < 0 || context.getPageSize() <= 0) {
+            throw new GBaseException("Invalid GBase page offset or size.");
+        }
+        // SDK 追加返回值，GBase 的分页占位符在过滤参数之前，按 SQL 顺序一次返回。
+        List<Object> args = new ArrayList<>();
+        args.add(offset);
+        args.add(context.getPageSize());
+        if (!CollectionUtils.isEmpty(context.getArgs())) {
+            args.addAll(context.getArgs());
+            context.getArgs().clear();
+        }
+        appendCursors(args, cursors);
+        return args.toArray();
+    }
+
     @Override
     protected Object[] buildBoundProbeArgs(boolean fromHead, Object[] cursors, int budget) {
-        if (fromHead) {
-            pageState.set(new int[]{budget, 1});
-            return new Object[0];
+        List<Object> args = new ArrayList<>();
+        args.add(budget - 1L);
+        args.add(1);
+        if (!fromHead) {
+            appendCursors(args, cursors);
         }
-        pageState.set(new int[]{budget, 1});
-        Object[] cursorArgs = buildCursorArgs(cursors);
-        return cursorArgs == null ? new Object[0] : cursorArgs;
+        return args.toArray();
     }
 
-    @Override
-    public Result reader(DatabaseConnectorInstance connectorInstance, ReaderContext context) {
-        pageState.set(new int[]{context.getPageSize(), context.getPageIndex()});
-        try {
-            return super.reader(connectorInstance, context);
-        } finally {
-            pageState.remove();
+    private void appendCursors(List<Object> args, Object[] cursors) {
+        Object[] keys = buildCursorArgs(cursors);
+        if (keys != null) {
+            Collections.addAll(args, keys);
         }
-    }
-
-    /**
-     * 将 SKIP/FIRST 注入 SELECT 投影列表，形如 {@code SELECT SKIP 20 FIRST 10 col1 FROM ...}。
-     */
-    private String injectSkipFirst(String sql, int offset, int limit) {
-        int index = findSelectKeywordIndex(sql);
-        if (index < 0) {
-            throw new GBaseException("Cannot inject SKIP/FIRST into SQL: " + sql);
-        }
-        int insertPos = index + "SELECT".length();
-        StringBuilder result = new StringBuilder(sql.length() + 40);
-        result.append(sql, 0, insertPos);
-        if (offset > 0) {
-            result.append(" SKIP ").append(offset);
-        }
-        result.append(" FIRST ").append(limit);
-        result.append(sql, insertPos, sql.length());
-        return result.toString();
-    }
-
-    private int findSelectKeywordIndex(String sql) {
-        String upper = sql.toUpperCase(Locale.ROOT);
-        int index = upper.indexOf("SELECT");
-        while (index >= 0) {
-            boolean leftBoundary = index == 0 || !Character.isLetterOrDigit(upper.charAt(index - 1));
-            int end = index + "SELECT".length();
-            boolean rightBoundary = end >= upper.length() || !Character.isLetterOrDigit(upper.charAt(end));
-            if (leftBoundary && rightBoundary) {
-                return index;
-            }
-            index = upper.indexOf("SELECT", end);
-        }
-        return -1;
     }
 
     @Override
@@ -439,13 +397,13 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
             if (sourceField == null || StringUtil.isBlank(targetColumn)) {
                 continue;
             }
-            clauses.add(String.format(Locale.ROOT, "MODIFY (%s %s)",
+            clauses.add(String.format(Locale.ROOT, "%s %s",
                     buildWithQuotation(targetColumn), formatPhysicalType(sourceField)));
         }
         if (clauses.isEmpty()) {
             return StringUtil.EMPTY;
         }
-        return String.format(Locale.ROOT, "ALTER TABLE %s %s",
+        return String.format(Locale.ROOT, "ALTER TABLE %s MODIFY (%s)",
                 buildWithQuotation(targetTableName), StringUtil.join(clauses, StringUtil.COMMA));
     }
 
@@ -458,7 +416,7 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
     }
 
     /**
-     * Informix 11.50+ 支持 MERGE INTO ... USING (SELECT ? AS col ... FROM sysdual)。
+     * 用本库系统目录的单行构造 MERGE 源，避免依赖跨库查询权限。
      */
     @Override
     public String buildUpsertSql(DatabaseConnectorInstance connectorInstance, SqlBuilderConfig config) {
@@ -468,31 +426,33 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
     private String buildMergeSql(SqlBuilderConfig config, boolean updateMatched) {
         Database database = config.getDatabase();
         List<String> fieldNames = new ArrayList<>();
+        List<String> values = new ArrayList<>();
         List<String> sourceCols = new ArrayList<>();
         List<String> pkConditions = new ArrayList<>();
         List<String> updateSets = new ArrayList<>();
         config.getFields().forEach(f -> {
             String name = database.buildWithQuotation(f.getName());
             fieldNames.add(name);
-            sourceCols.add("? AS " + name);
+            sourceCols.add("CAST(? AS " + formatPhysicalType(f) + ") AS " + name);
+            values.add("S." + name);
             if (f.isPk()) {
-                pkConditions.add("T." + name + " = " + name);
+                pkConditions.add("T." + name + " = S." + name);
             } else {
-                updateSets.add(name + " = " + name);
+                updateSets.add(name + " = S." + name);
             }
         });
         if (pkConditions.isEmpty()) {
             throw new GBaseException("GBase merge requires primary key fields.");
         }
-        String table = config.getSchema() + database.buildWithQuotation(config.getTableName());
+        String table = StringUtil.getIfBlank(config.getSchema(), StringUtil.EMPTY) + database.buildWithQuotation(config.getTableName());
         StringBuilder sql = new StringBuilder(database.generateUniqueCode())
                 .append("MERGE INTO ").append(table).append(" AS T ")
                 .append("USING (SELECT ").append(StringUtil.join(sourceCols, StringUtil.COMMA))
-                .append(" FROM sysmaster:informix.sysdual) AS S ")
+                .append(" FROM systables WHERE tabid = 1) AS S ")
                 .append("ON ").append(StringUtil.join(pkConditions, " AND "))
                 .append(" WHEN NOT MATCHED THEN INSERT (")
                 .append(StringUtil.join(fieldNames, StringUtil.COMMA))
-                .append(") VALUES (").append(StringUtil.join(fieldNames, StringUtil.COMMA))
+                .append(") VALUES (").append(StringUtil.join(values, StringUtil.COMMA))
                 .append(")");
         if (updateMatched && !updateSets.isEmpty()) {
             sql.append(" WHEN MATCHED THEN UPDATE SET ").append(StringUtil.join(updateSets, StringUtil.COMMA));
@@ -521,11 +481,33 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
 
     @Override
     public String formatPhysicalType(Field sourceDefinition) {
-        if (sourceDefinition == null || StringUtil.isBlank(sourceDefinition.getTypeName())) {
+        if (sourceDefinition == null) {
+            throw new GBaseException("Missing column definition");
+        }
+        if (StringUtil.isBlank(sourceDefinition.getTypeName())) {
             return super.formatPhysicalType(sourceDefinition);
         }
         String type = GBaseSchemaResolver.normalizeTypeName(sourceDefinition.getTypeName());
         switch (type) {
+            case "DATETIME":
+            case "INTERVAL":
+                String raw = sourceDefinition.getTypeName().trim().toUpperCase(Locale.ROOT);
+                if (raw.startsWith(type + " ")) {
+                    return raw;
+                }
+                if ("INTERVAL".equals(type)) {
+                    throw new GBaseException("Missing INTERVAL qualifier for " + sourceDefinition.getName());
+                }
+                int fraction = Math.min(5, Math.max(0, sourceDefinition.getRatio()));
+                return "DATETIME YEAR TO " + (fraction == 0 ? "SECOND" : "FRACTION(" + fraction + ")");
+            case "DECIMAL":
+            case "NUMERIC":
+                if (sourceDefinition.getColumnSize() > 0 && sourceDefinition.getRatio() >= 0) {
+                    return "DECIMAL(" + sourceDefinition.getColumnSize() + "," + sourceDefinition.getRatio() + ")";
+                }
+                return "DECIMAL";
+            case "SERIAL8":
+                return "INT8";
             case "SERIAL":
                 return "INTEGER";
             case "BIGSERIAL":
@@ -542,7 +524,7 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
 
     @Override
     public String getValidationQuery() {
-        return "SELECT 1 FROM sysmaster:informix.sysdual";
+        return "SELECT 1 FROM systables WHERE tabid = 1";
     }
 
     @Override
@@ -555,25 +537,8 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
         return StringUtil.isNotBlank(database) ? database : connection.getCatalog();
     }
 
-    /**
-     * 覆写基类写入流程：
-     * 1) Informix JDBC 批量执行不支持 JDBC 事务回滚，关闭事务包装按逐条降级处理；
-     * 2) MERGE WHEN NOT MATCHED 未命中时受影响行数为 0，按写入成功处理。
-     */
     @Override
     public Result writer(DatabaseConnectorInstance connectorInstance, PluginContext context) {
-        Result result = runWriterWithoutTransaction(connectorInstance, context);
-        if (isInsert(context.getEvent()) || context.isForceUpdate()) {
-            if (!result.getFailData().isEmpty()) {
-                result.getSuccessData().addAll(result.getFailData());
-                result.getFailData().clear();
-                result.getError().setLength(0);
-            }
-        }
-        return result;
-    }
-
-    private Result runWriterWithoutTransaction(DatabaseConnectorInstance connectorInstance, PluginContext context) {
         String event = context.getEvent();
         List<Map> data = context.getTargetList();
         List<Field> targetFields = context.getTargetFields();
@@ -601,22 +566,32 @@ public final class GBaseConnector extends AbstractDatabaseConnector {
             throw new org.dbsyncer.sdk.SdkException("执行SQL不能为空");
         }
         Result result = new Result();
-        int[] execute = connectorInstance.execute(databaseTemplate ->
-                databaseTemplate.batchUpdate(executeSql, batchRows(fields, data)));
-        for (int i = 0; i < execute.length; i++) {
-            if (execute[i] == 1 || execute[i] == 2 || execute[i] == -2
-                    || (context.isForceUpdate() && execute[i] == 0)) {
+        boolean merge = !isDelete(event) && (isInsert(event) || context.isForceUpdate());
+        int[] counts;
+        try {
+            counts = connectorInstance.execute(template -> template.batchUpdate(executeSql, batchRows(fields, data)));
+        } catch (Exception e) {
+            // 无事务时部分记录可能已提交，不能直接重放整个批次。
+            result.getFailData().addAll(data);
+            result.getError().append("GBase 批次执行异常，部分记录可能已提交: ").append(e.getMessage());
+            return result;
+        }
+        for (int i = 0; i < data.size(); i++) {
+            int count = counts != null && i < counts.length ? counts[i] : Statement.EXECUTE_FAILED;
+            if (writeSucceeded(count, merge)) {
                 result.getSuccessData().add(data.get(i));
-                continue;
-            }
-            if (isInsert(event) || isUpdate(event)) {
+            } else {
                 result.getFailData().add(data.get(i));
-                if (StringUtil.isBlank(result.getError())) {
-                    result.getError().append("目标表数据可能存在");
+                if (result.getError().length() == 0) {
+                    result.getError().append("GBase ").append(event).append(" affected rows: ").append(count);
                 }
             }
         }
         return result;
+    }
+
+    static boolean writeSucceeded(int count, boolean merge) {
+        return count > 0 || count == Statement.SUCCESS_NO_INFO || (merge && count == 0);
     }
 
     private DatabaseConfig copyDatabaseConfig(DatabaseConfig source) {

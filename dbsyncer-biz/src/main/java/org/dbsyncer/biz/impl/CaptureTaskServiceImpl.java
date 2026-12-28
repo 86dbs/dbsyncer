@@ -217,6 +217,24 @@ public class CaptureTaskServiceImpl implements CaptureTaskService {
         }
         Assert.hasText(password, "密码不能为空");
 
+        String asmUrl = null;
+        String asmUser = null;
+        String asmPassword = null;
+        if ("Oracle-RAC".equals(connectorType)) {
+            connectorType = "Oracle";
+            asmUrl = StringUtil.trim(params.get("asmJdbcUrl"));
+            asmUser = StringUtil.trim(params.get("asmUsername"));
+            asmPassword = params.get("asmPassword");
+            Assert.hasText(asmUrl, "ASM JDBC URL不能为空");
+            Assert.isTrue(asmUrl.matches("(?i)jdbc:oracle:thin:@.+"), "ASM 连接请使用 jdbc:oracle:thin:@ 开头的地址");
+            Assert.hasText(asmUser, "ASM 用户名不能为空");
+            if (StringUtil.isBlank(asmPassword) && existing != null
+                    && asmUrl.equals(existing.getAsmJdbcUrl()) && asmUser.equals(existing.getAsmUsername())) {
+                asmPassword = existing.getAsmPassword();
+            }
+            Assert.hasText(asmPassword, "首次配置或更改 ASM 地址、用户名后，请填写 ASM 密码");
+        }
+
         CaptureLocalTask task = existing == null ? new CaptureLocalTask() : existing;
         if (existing == null && StringUtil.isNotBlank(params.get("id"))) {
             task.setId(params.get("id"));
@@ -235,6 +253,9 @@ public class CaptureTaskServiceImpl implements CaptureTaskService {
         task.setJdbcUrl(jdbcUrl);
         task.setUsername(username);
         task.setPassword(password);
+        task.setAsmJdbcUrl(asmUrl);
+        task.setAsmUsername(asmUser);
+        task.setAsmPassword(asmPassword);
         return task;
     }
 
@@ -274,10 +295,15 @@ public class CaptureTaskServiceImpl implements CaptureTaskService {
         map.put("pushBatch", task.getPushBatch());
         map.put("checkpoint", task.getCheckpoint());
         map.put("connectorType", StringUtil.isBlank(task.getConnectorType()) ? "Oracle" : task.getConnectorType());
+        if (StringUtil.isNotBlank(task.getAsmJdbcUrl())) {
+            map.put("connectorType", "Oracle-RAC");
+        }
         map.put("publicKey", task.getPublicKey());
         enrichLocalRuntime(map, task);
         if (detail) {
             map.put("jdbcUrl", task.getJdbcUrl());
+            map.put("asmJdbcUrl", task.getAsmJdbcUrl());
+            map.put("asmUsername", task.getAsmUsername());
             map.put("username", task.getUsername());
         }
         return map;

@@ -65,6 +65,34 @@ public class CaptureLocalTask extends ConfigModel {
     private String username;
     private String password;
 
+    private String asmJdbcUrl;
+    private String asmUsername;
+    private String asmPassword;
+
+    public String getAsmJdbcUrl() {
+        return asmJdbcUrl;
+    }
+
+    public void setAsmJdbcUrl(String asmJdbcUrl) {
+        this.asmJdbcUrl = asmJdbcUrl;
+    }
+
+    public String getAsmUsername() {
+        return asmUsername;
+    }
+
+    public void setAsmUsername(String asmUsername) {
+        this.asmUsername = asmUsername;
+    }
+
+    public String getAsmPassword() {
+        return asmPassword;
+    }
+
+    public void setAsmPassword(String asmPassword) {
+        this.asmPassword = asmPassword;
+    }
+
     public String getConnectorType() {
         return connectorType;
     }

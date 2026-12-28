@@ -41,6 +41,7 @@ public final class GBaseLongType extends LongType {
     private enum TypeEnum {
         BIGINT,
         BIGSERIAL,
+        SERIAL8,
         INT8
     }
 }
