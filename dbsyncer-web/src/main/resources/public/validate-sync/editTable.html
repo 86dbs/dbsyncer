@@ -118,62 +118,7 @@
     }
 
     function syncTargetSelectionBySource(sourceNames, targetTableSelect, isCurrent) {
-        if (!Array.isArray(sourceNames) || sourceNames.length === 0) {
-            targetTableSelect.setValues([]);
-            return;
-        }
-        doPoster("/validate-sync/searchTables", {
-            id: $("#taskId").val(),
-            type: 'target',
-            pageNum: 1,
-            pageSize: Math.max(50, sourceNames.length * 2),
-            searchKey: '',
-            tableNames: sourceNames.join('|'),
-            exclude: targetTableSelect.getExclude()
-        }, function(res) {
-            if (!isCurrent()) {
-                return;
-            }
-            if (res.success !== true) {
-                bootGrowl(res.message || "加载目标表失败", "danger");
-                return;
-            }
-            const paging = res.data || {};
-            const targetData = convertPagingToSelectData(paging);
-            // 合并并按 value 去重，避免每次触发都重复追加
-            const mergedMap = {};
-            (targetTableSelect.getData() || []).forEach(function(item) {
-                if (item && item.value) {
-                    mergedMap[item.value] = item;
-                }
-            });
-            targetData.forEach(function(item) {
-                if (item && item.value) {
-                    mergedMap[item.value] = item;
-                }
-            });
-            const mergedData = Object.keys(mergedMap).map(function(key) {
-                return mergedMap[key];
-            });
-
-            targetTableSelect.setData(mergedData);
-
-            const targetNameMap = {}; // key=UPPERCASE_NAME, value=real_value
-            targetData.forEach(function(item) {
-                if (item && item.value) {
-                    targetNameMap[String(item.value).toUpperCase()] = item.value;
-                }
-            });
-            const matched = (sourceNames || []).map(function(name) {
-                if (!name) {
-                    return null;
-                }
-                return targetNameMap[String(name).toUpperCase()] || null;
-            }).filter(function(name) {
-                return !!name;
-            });
-            targetTableSelect.setValues(matched);
-        });
+        matchSelectedTables("/validate-sync/searchTables", $("#taskId").val(), sourceNames, targetTableSelect, isCurrent);
     }
 
     /**
@@ -291,6 +236,8 @@
             let targetItems = targetSelector.getSelectedItems();
             m.sourceType = sourceItems.length > 0 ? (sourceItems[0].data.type || 'TABLE') : 'TABLE';
             m.targetType = targetItems.length > 0 ? (targetItems[0].data.type || 'TABLE') : 'TABLE';
+            m.sourceTypes = sourceItems.map(item => item.data.type || 'TABLE').join('|');
+            m.targetTypes = targetItems.map(item => item.data.type || 'TABLE').join('|');
             m.sourceTablePK = $("#sourceTablePK").val();
             m.targetTablePK = $("#targetTablePK").val();
             const $btn = $(this);

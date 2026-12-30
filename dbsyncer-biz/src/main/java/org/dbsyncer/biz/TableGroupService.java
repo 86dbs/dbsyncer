@@ -8,6 +8,7 @@ import org.dbsyncer.parser.model.Mapping;
 import org.dbsyncer.parser.model.Meta;
 import org.dbsyncer.parser.model.TableGroup;
 
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 
@@ -28,10 +29,18 @@ public interface TableGroupService {
      */
     int addWithoutCount(Map<String, String> params);
 
+    /** 两端目录已确认的同名物理表，分批写入后统一合并公共字段。 */
+    int addMatchedTables(String mappingId, List<String> sources, List<String> targets);
+
+    void finishMatchedTables(String taskId);
+
     /**
      * 按多组参数批量新增表关系（每组可含独立 fieldMappings）；遇重复跳过；不提交统计任务。
      */
     int addWithoutCountBatch(List<Map<String, String>> paramsList);
+
+    /** 按行消费文本映射，不在内存中保存完整参数列表。 */
+    int addWithoutCountBatch(String mappingId, Iterator<Map<String, String>> rows);
 
     /**
      * 修改表关系

@@ -8,6 +8,7 @@ import org.dbsyncer.biz.DatabaseSyncService;
 import org.dbsyncer.biz.GroupSearchFilter;
 import org.dbsyncer.biz.GroupService;
 import org.dbsyncer.biz.ResourceAclService;
+import org.dbsyncer.biz.TableWindow;
 import org.dbsyncer.biz.enums.ResourceAclActionEnum;
 import org.dbsyncer.biz.UserConfigService;
 import org.dbsyncer.biz.model.TableProgressBundle;
@@ -69,8 +70,10 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -105,6 +108,7 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
 
     @Resource
     private ConnectorFactory connectorFactory;
+
 
     @Resource
     private SnowflakeIdWorker snowflakeIdWorker;
@@ -366,32 +370,31 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
         try {
             connectorFactory.connect(previewInstanceId, connector.getConfig(), database, schema);
             ConnectorInstance connectorInstance = connectorFactory.connect(previewInstanceId);
-            List<Table> tables = connectorFactory.getTables(connectorInstance, context);
-            if (CollectionUtils.isEmpty(tables)) {
-                return TablePreviewVO.of(Collections.emptyList(), 0, String.valueOf(offset), limit);
-            }
-            if (StringUtil.isNotBlank(searchKey)) {
-                String key = searchKey.toUpperCase();
-                tables = tables.stream()
-                        .filter(t -> t.getName() != null && t.getName().toUpperCase().contains(key))
-                        .collect(Collectors.toList());
-            }
-            // 追加表映射时排除已添加源表，避免分页偏移在排除后错位并触发前端连续空翻页
             Set<String> excludeTables = parseExcludeTables(params.get("excludeTablesJson"));
-            if (!CollectionUtils.isEmpty(excludeTables)) {
-                tables = tables.stream()
-                        .filter(t -> t.getName() == null || !excludeTables.contains(t.getName()))
-                        .collect(Collectors.toList());
-            }
-            tables.sort(Comparator.comparing(Table::getName, String.CASE_INSENSITIVE_ORDER));
-            int realTotal = tables.size();
+            String keyword = searchKey.toUpperCase(Locale.ROOT);
             Map<String, Integer> typeCounts = new HashMap<>(4);
-            for (Table table : tables) {
-                String type = table.getType() != null ? table.getType() : TableTypeEnum.TABLE.getCode();
-                typeCounts.merge(type.toUpperCase(), 1, Integer::sum);
-            }
-            List<Table> pageRows = tables.stream().skip(offset).limit(limit).collect(Collectors.toList());
-            TablePreviewVO result = TablePreviewVO.of(pageRows, realTotal, String.valueOf(offset), limit);
+            int pageSize = Math.min(limit, ConfigConstant.PAGE_SIZE);
+            TableWindow window = new TableWindow();
+            List<Table> rows = window.read(offset, pageSize, current -> {
+                Consumer<Table> collect = table -> {
+                    String name = table.getName();
+                    String upper = name.toUpperCase(Locale.ROOT);
+                    if (!upper.contains(keyword) || excludeTables.contains(name)) {
+                        return;
+                    }
+                    String type = StringUtil.getIfBlank(table.getType(), TableTypeEnum.TABLE.getCode());
+                    if (current.isFirstScan()) {
+                        typeCounts.merge(type.toUpperCase(Locale.ROOT), 1, Integer::sum);
+                    }
+                    Table item = new Table();
+                    item.setName(name);
+                    item.setType(type);
+                    current.add(upper + '\0' + name, item);
+                };
+                connectorFactory.getConnectorService(connectorInstance.getConfig())
+                        .scanMatchingTables(connectorInstance, context, keyword, collect);
+            });
+            TablePreviewVO result = TablePreviewVO.of(rows, (int) window.getTotal(), String.valueOf(offset), pageSize);
             result.setTypeCounts(typeCounts);
             return result;
         } finally {

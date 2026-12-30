@@ -12,11 +12,11 @@ import org.dbsyncer.sdk.config.SqlBuilderConfig;
 import org.dbsyncer.sdk.connector.ConfigValidator;
 import org.dbsyncer.sdk.connector.ConnectorServiceContext;
 import org.dbsyncer.sdk.connector.database.AbstractDatabaseConnector;
+import org.dbsyncer.sdk.connector.database.CatalogQuery;
 import org.dbsyncer.sdk.connector.database.Database;
 import org.dbsyncer.sdk.connector.database.DatabaseConnectorInstance;
 import org.dbsyncer.sdk.constant.DatabaseConstant;
 import org.dbsyncer.sdk.enums.ListenerTypeEnum;
-import org.dbsyncer.sdk.enums.TableTypeEnum;
 import org.dbsyncer.sdk.listener.DatabaseQuartzListener;
 import org.dbsyncer.sdk.listener.Listener;
 import org.dbsyncer.sdk.model.Field;
@@ -27,10 +27,12 @@ import org.dbsyncer.sdk.plugin.ReaderContext;
 import org.dbsyncer.sdk.schema.SchemaResolver;
 import org.dbsyncer.sdk.util.PrimaryKeyUtil;
 
+import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
+import java.util.function.Consumer;
 
 /**
  * SQLite连接器实现
@@ -41,8 +43,6 @@ import java.util.stream.Collectors;
  */
 public final class SQLiteConnector extends AbstractDatabaseConnector {
 
-    private final String QUERY_VIEW = "SELECT name FROM sqlite_master WHERE type = 'view'";
-    private final String QUERY_TABLE = "SELECT name FROM sqlite_master WHERE type='table'";
     private final String QUERY_DATABASE = "PRAGMA database_list";
 
     private final SQLiteConfigValidator configValidator = new SQLiteConfigValidator();
@@ -59,10 +59,17 @@ public final class SQLiteConnector extends AbstractDatabaseConnector {
     }
 
     @Override
-    public List<Table> getTable(DatabaseConnectorInstance connectorInstance, ConnectorServiceContext context) {
-        List<Table> tables = getTables(connectorInstance, String.format(QUERY_TABLE, context.getSchema()), TableTypeEnum.TABLE);
-        tables.addAll(getTables(connectorInstance, QUERY_VIEW, TableTypeEnum.VIEW));
-        return tables;
+    protected CatalogQuery catalogQuery(Connection connection, ConnectorServiceContext context) throws SQLException {
+        return new CatalogQuery("SELECT name AS table_name, UPPER(type) AS table_type"
+                + " FROM sqlite_master WHERE type IN ('table', 'view')", null);
+    }
+
+    @Override
+    protected void scanTableRows(Connection connection, ConnectorServiceContext context, String exactName,
+                                 Consumer<Table> consumer) throws SQLException {
+        String sql = "SELECT name, UPPER(type) FROM sqlite_master WHERE type IN ('table', 'view')"
+                + (exactName == null ? "" : " AND name = ?");
+        scanCatalogQuery(connection, sql, null, exactName, type -> type, consumer);
     }
 
     @Override
@@ -268,19 +275,6 @@ public final class SQLiteConnector extends AbstractDatabaseConnector {
         List<String> valuePlaceholders = new ArrayList<>();
         List<String> pkFieldNames = new ArrayList<>();
         List<String> updateSets = new ArrayList<>();
-    }
-
-    private List<Table> getTables(DatabaseConnectorInstance connectorInstance, String sql, TableTypeEnum type) {
-        List<String> tableNames = connectorInstance.execute(databaseTemplate -> databaseTemplate.queryForList(sql, String.class));
-        if (!CollectionUtils.isEmpty(tableNames)) {
-            return tableNames.stream().map(name -> {
-                Table table = new Table();
-                table.setName(name);
-                table.setType(type.getCode());
-                return table;
-            }).collect(Collectors.toList());
-        }
-        return new ArrayList<>();
     }
 
 }

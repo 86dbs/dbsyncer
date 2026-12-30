@@ -7,6 +7,7 @@ import org.dbsyncer.biz.BizException;
 import org.dbsyncer.biz.GroupSearchFilter;
 import org.dbsyncer.biz.GroupService;
 import org.dbsyncer.biz.MappingService;
+import org.dbsyncer.biz.MappingTableCatalog;
 import org.dbsyncer.biz.ResourceAclService;
 import org.dbsyncer.biz.TableGroupService;
 import org.dbsyncer.biz.UserConfigService;
@@ -56,7 +57,6 @@ import org.dbsyncer.sdk.constant.AgentOffsetConstant;
 import org.dbsyncer.sdk.constant.ConfigConstant;
 import org.dbsyncer.sdk.enums.ListenerTypeEnum;
 import org.dbsyncer.sdk.enums.ModelEnum;
-import org.dbsyncer.sdk.enums.TableTypeEnum;
 import org.dbsyncer.sdk.model.CaptureRemoteTask;
 import org.dbsyncer.sdk.model.ConnectorConfig;
 import org.dbsyncer.sdk.model.MetaInfo;
@@ -73,7 +73,6 @@ import org.springframework.util.Assert;
 import javax.annotation.Resource;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -153,12 +152,15 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
     @Resource
     private NoticeRuleProfile noticeRuleProfile;
 
+    @Resource
+    private MappingTableCatalog tableCatalog;
+
     @Override
     public String add(Map<String, String> params) {
         Mapping model = mappingChecker.checkAddConfigModel(params);
 
         String id = mappingProfile.add(model);
-        // 加载驱动表（写入持久化 Mapping，需重新取出后再匹配）
+        // 初始化源端和目标端连接，按需读取表目录
         refreshMappingTables(id);
         Mapping mapping = mappingProfile.get(id);
         resourceAclService.grantOwner(params.get(UserConfigService.CURRENT_USER_NAME),
@@ -283,26 +285,15 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
         vo.setConnectorConfig(config);
         vo.setExtendedType(connectorService.getExtendedTableType().getCode());
 
-        // 只返回自定义表类型
         if (!CollectionUtils.isEmpty(tables)) {
-            List<Table> mainTables = new ArrayList<>();
             List<TableVO> customTables = new ArrayList<>();
-            tables.forEach(t -> {
-                switch (TableTypeEnum.getTableType(t.getType())) {
-                    case SQL:
-                    case SEMI:
-                        TableVO tableVO = new TableVO();
-                        BeanUtils.copyProperties(t, tableVO);
-                        customTables.add(tableVO);
-                        break;
-                    case TABLE:
-                        mainTables.add(t);
-                    default:
-                        break;
-                }
-            });
-            vo.setCustomTables(customTables.stream().sorted(Comparator.comparing(Table::getName)).collect(Collectors.toList()));
-            vo.setMainTables(mainTables.stream().sorted(Comparator.comparing(Table::getName)).collect(Collectors.toList()));
+            for (Table table : tables) {
+                TableVO custom = new TableVO();
+                BeanUtils.copyProperties(table, custom);
+                customTables.add(custom);
+            }
+            customTables.sort(Comparator.comparing(Table::getName));
+            vo.setCustomTables(customTables);
         }
         // 元信息
         vo.setMeta(taskMetaProfile.getMeta(mapping.getId()));
@@ -424,106 +415,32 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
     public String refreshMappingTables(String id) {
         Mapping mapping = mappingProfile.get(id);
         Assert.notNull(mapping, "The mapping id is invalid.");
-        mapping.setSourceTable(updateConnectorTables(mapping, ConnectorInstanceUtil.SOURCE_SUFFIX));
-        mapping.setTargetTable(updateConnectorTables(mapping, ConnectorInstanceUtil.TARGET_SUFFIX));
-        mappingProfile.update(mapping);
+        tableCatalog.connect(ConnectorServiceContextUtil.buildConnectorServiceContext(mapping, true));
+        tableCatalog.connect(ConnectorServiceContextUtil.buildConnectorServiceContext(mapping, false));
         return "刷新同步任务表成功";
     }
 
     @Override
     public Paging<Table> searchTables(Map<String, String> params) {
-        // 1. 参数获取
-        String id = params.get(ConfigConstant.CONFIG_MODEL_ID);
-        String type = params.get(ConfigConstant.CONFIG_MODEL_TYPE);
-        String searchKey = params.get("searchKey");
-        String tableNames = params.get("tableNames");
-        int pageNum = NumberUtil.toInt(params.get("pageNum"), 1);
-        int pageSize = Math.max(10, Math.min(200, NumberUtil.toInt(params.get("pageSize"), 50)));
-        //是否过滤
-        boolean excludeMapped = NumberUtil.toInt(params.get("exclude"), 0) != 1;
-
-        // 2. 获取基础数据
-        Mapping mapping = assertMappingExist(id);
-        boolean isSource = !"target".equals(type);
-        List<Table> tables = getMappingTables(mapping, isSource);
-
-        // 3. 已映射表名集合（需要排除的）
-        Set<String> mappedTableNames;
-        if (excludeMapped) {
-            mappedTableNames = new HashSet<>();
-            tableGroupProfile.pageScanTableGroups(id, ConfigConstant.PAGE_SIZE, page -> {
-                if (CollectionUtils.isEmpty(page)) {
-                    return;
-                }
-                for (TableGroup g : page) {
-                    if (g == null) {
-                        continue;
-                    }
-                    Table t = isSource ? g.getSourceTable() : g.getTargetTable();
-                    if (t != null && StringUtil.isNotBlank(t.getName())) {
-                        mappedTableNames.add(t.getName());
-                    }
-                }
-            });
-        } else {
-            mappedTableNames = Collections.emptySet();
-        }
-
-        // 4. 精准匹配（按源表名批量精确查询目标表）
-        Set<String> exactNames = new HashSet<>();
-        if (StringUtil.isNotBlank(tableNames)) {
-            String[] nameArray = StringUtil.split(tableNames, "\\|");
-            if (nameArray != null) {
-                Arrays.stream(nameArray)
-                        .filter(StringUtil::isNotBlank)
-                        .map(String::toUpperCase)
-                        .forEach(exactNames::add);
-            }
-        }
-
-        // 4. 流式过滤 + 搜索 + 排序
-        String key = StringUtil.isBlank(searchKey) ? StringUtil.EMPTY : searchKey.trim().toUpperCase();
-        List<Table> filtered = tables.stream()
-                .filter(Objects::nonNull)
-                .filter(t -> StringUtil.isNotBlank(t.getName()))
-                .filter(t -> !mappedTableNames.contains(t.getName()))
-                .filter(t -> exactNames.isEmpty() || exactNames.contains(t.getName().toUpperCase()))
-                .filter(t -> key.isEmpty() || t.getName().toUpperCase().contains(key))
-                .sorted(Comparator.comparing(Table::getName))
-                .collect(Collectors.toList());
-
-        // 5. 内存分页
-        Paging<Table> paging = new Paging<>(pageNum, pageSize);
-        paging.setTotal(filtered.size());
-
-        int offset = (pageNum - 1) * pageSize;
-        paging.setData(filtered.stream()
-                .skip(offset)
-                .limit(pageSize)
-                .collect(Collectors.toList()));
-
-        return paging;
+        Mapping task = assertMappingExist(params.get(ConfigConstant.CONFIG_MODEL_ID));
+        boolean source = !"target".equals(params.get(ConfigConstant.CONFIG_MODEL_TYPE));
+        return tableCatalog.search(ConnectorServiceContextUtil.buildConnectorServiceContext(task, source),
+                source ? task.getSourceTable() : task.getTargetTable(), params, source, false);
     }
 
     @Override
     public List<Table> searchCustomTable(Map<String, String> params) {
-        String id = params.get(ConfigConstant.CONFIG_MODEL_ID);
-        Mapping mapping = assertMappingExist(id);
-        String type = params.get(ConfigConstant.CONFIG_MODEL_TYPE);
-        String searchKey = params.get("searchKey");
-        boolean isSource = StringUtil.equals("source", type);
-        List<Table> tables = getMappingTables(mapping, isSource);
-        if (!CollectionUtils.isEmpty(tables) && StringUtil.isNotBlank(searchKey)) {
-            return tables.stream().filter(t -> t.getName().contains(searchKey)).collect(Collectors.toList());
-        }
-        return tables;
+        Map<String, String> query = new HashMap<>(params);
+        query.put("exclude", "1");
+        query.putIfAbsent("pageSize", "200");
+        return new ArrayList<>(searchTables(query).getData());
     }
 
     @Override
     public String saveCustomTable(Map<String, String> params) {
         String id = params.get(ConfigConstant.CONFIG_MODEL_ID);
-        Mapping mapping = assertMappingExist(id);
         synchronized (LOCK) {
+            Mapping mapping = assertMappingExist(id);
             assertRunning(mapping.getId());
             saveCustomTable(mapping, params);
             mappingProfile.update(mapping);
@@ -534,8 +451,8 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
     @Override
     public String removeCustomTable(Map<String, String> params) {
         String id = params.get(ConfigConstant.CONFIG_MODEL_ID);
-        Mapping mapping = assertMappingExist(id);
         synchronized (LOCK) {
+            Mapping mapping = assertMappingExist(id);
             assertRunning(mapping.getId());
             removeCustomTable(mapping, params);
             mappingProfile.update(mapping);
@@ -568,34 +485,6 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
         task.setMappingId(mapping.getId());
         task.setTableGroups(tableGroups);
         dispatchTaskService.execute(task);
-    }
-
-    private List<Table> updateConnectorTables(Mapping mapping, String suffix) {
-        boolean isSource = StringUtil.equals(ConnectorInstanceUtil.SOURCE_SUFFIX, suffix);
-        DefaultConnectorServiceContext context = ConnectorServiceContextUtil.buildConnectorServiceContext(mapping, isSource);
-
-        // 合并自定义表
-        List<Table> customTables = new ArrayList<>();
-        List<Table> tables = getMappingTables(mapping, isSource);
-        tables.forEach(t -> {
-            switch (TableTypeEnum.getTableType(t.getType())) {
-                case SQL:
-                case SEMI:
-                    customTables.add(t);
-                    break;
-                default:
-                    break;
-            }
-        });
-        String instanceId = ConnectorInstanceUtil.buildConnectorInstanceId(context.getMappingId(), context.getConnectorId(), context.getSuffix());
-        Connector connector = connectorProfile.getConnector(context.getConnectorId());
-        ConnectorInstance connectorInstance = connectorFactory.connect(instanceId, connector.getConfig(),
-                context.getCatalog(), context.getSchema());
-        tables = connectorFactory.getTables(connectorInstance, context);
-        tables.addAll(customTables);
-        // 按升序展示表
-        Collections.sort(tables, Comparator.comparing(Table::getName));
-        return tables;
     }
 
     private MappingVO convertMapping2Vo(Mapping mapping) {
@@ -772,8 +661,7 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
         boolean isSource = StringUtil.equals("source", type);
         DefaultConnectorServiceContext context = ConnectorServiceContextUtil.buildConnectorServiceContext(mapping, isSource);
 
-        String instanceId = ConnectorInstanceUtil.buildConnectorInstanceId(context.getMappingId(), context.getConnectorId(), context.getSuffix());
-        ConnectorInstance connectorInstance = connectorFactory.connect(instanceId);
+        ConnectorInstance connectorInstance = tableCatalog.connect(context);
         ConnectorService connectorService = connectorFactory.getConnectorService(connectorInstance.getConfig());
         ConfigValidator configValidator = connectorService.getConfigValidator();
         Assert.notNull(configValidator, "ConfigValidator can not be null.");
@@ -785,49 +673,35 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
         Assert.notEmpty(metaInfos, "执行SQL异常");
         Assert.notEmpty(metaInfos.get(0).getColumn(), "获取字段信息异常");
 
-        List<Table> tables = getMappingTables(mapping, isSource);
-        // 首次添加
-        if (CollectionUtils.isEmpty(tables)) {
-            tables.add(newTable);
-            return;
-        }
-
-        // 新增操作
-        Set<String> exist = tables.stream().map(Table::getName).collect(Collectors.toSet());
+        List<Table> tables = getCustomTables(mapping, isSource);
         String newTableName = newTable.getName();
-        if (StringUtil.equals("add", operator)) {
-            if (exist.contains(newTableName)) {
-                throw new BizException(String.format("%s或自定义表名重复，请更换", isSource ? "数据源" : "目标源"));
-            }
-            tables.add(newTable);
-            // 按升序展示表
-            Collections.sort(tables, Comparator.comparing(Table::getName));
-            return;
-        }
-
-        // 修改操作，更改表名
-        if (!StringUtil.equals(customTable, newTableName)) {
-            if (exist.contains(newTableName)) {
-                throw new BizException(String.format("%s或自定义表名重复，请更换", isSource ? "数据源" : "目标源"));
+        boolean add = "add".equals(operator);
+        if (add || !StringUtil.equals(customTable, newTableName)) {
+            boolean duplicate = tables.stream().anyMatch(table -> newTableName.equals(table.getName()));
+            DefaultConnectorServiceContext lookup = ConnectorServiceContextUtil.buildConnectorServiceContext(mapping, isSource);
+            if (duplicate || tableCatalog.find(lookup, newTableName, null) != null) {
+                throw new BizException("物理表、视图或自定义表名称重复，请更换");
             }
         }
-        for (Table t : tables) {
-            if (StringUtil.equals(t.getName(), customTable)) {
-                t.setName(newTable.getName());
-                t.setColumn(newTable.getColumn());
-                t.setExtInfo(newTable.getExtInfo());
-                break;
-            }
+        if (!add && !tables.removeIf(table -> table.getName().equals(customTable))) {
+            throw new BizException("自定义表不存在");
         }
-
-        // 按升序展示表
-        Collections.sort(tables, Comparator.comparing(Table::getName));
+        tables.add(newTable);
+        tables.sort(Comparator.comparing(Table::getName));
+        setCustomTables(mapping, isSource, tables);
     }
 
-    private List<Table> getMappingTables(Mapping mapping, boolean isSource) {
-        mapping.setSourceTable(!CollectionUtils.isEmpty(mapping.getSourceTable()) ? mapping.getSourceTable() : new ArrayList<>());
-        mapping.setTargetTable(!CollectionUtils.isEmpty(mapping.getTargetTable()) ? mapping.getTargetTable() : new ArrayList<>());
-        return isSource ? mapping.getSourceTable() : mapping.getTargetTable();
+    private List<Table> getCustomTables(Mapping mapping, boolean isSource) {
+        List<Table> tables = isSource ? mapping.getSourceTable() : mapping.getTargetTable();
+        return tables == null ? new ArrayList<>() : new ArrayList<>(tables);
+    }
+
+    private void setCustomTables(Mapping mapping, boolean isSource, List<Table> tables) {
+        if (isSource) {
+            mapping.setSourceTable(tables);
+        } else {
+            mapping.setTargetTable(tables);
+        }
     }
 
     /**
@@ -898,22 +772,15 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
         String type = params.get(ConfigConstant.CONFIG_MODEL_TYPE);
         String tableName = params.get("customTable");
         Assert.hasText(tableName, "无自定义表.");
-        List<Table> tables = StringUtil.equals("source", type) ? mapping.getSourceTable() : mapping.getTargetTable();
-        if (!CollectionUtils.isEmpty(tables)) {
-            Iterator<Table> iterator = tables.iterator();
-            while (iterator.hasNext()) {
-                Table t = iterator.next();
-                switch (TableTypeEnum.getTableType(t.getType())) {
-                    case SQL:
-                    case SEMI:
-                        if (StringUtil.equals(t.getName(), tableName)) {
-                            iterator.remove();
-                            return;
-                        }
-                        break;
-                    default:
-                        break;
-                }
+        boolean isSource = StringUtil.equals("source", type);
+        List<Table> tables = getCustomTables(mapping, isSource);
+        Iterator<Table> iterator = tables.iterator();
+        while (iterator.hasNext()) {
+            Table t = iterator.next();
+            if (StringUtil.equals(t.getName(), tableName)) {
+                iterator.remove();
+                setCustomTables(mapping, isSource, tables);
+                return;
             }
         }
     }

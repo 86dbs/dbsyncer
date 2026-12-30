@@ -667,6 +667,50 @@ function initSearch(searchWrapperId, callback) {
     };
 }
 
+// 分批回填目标表，按源表选中顺序排列。旧请求返回时不覆盖新选择。
+function matchSelectedTables(url, id, sourceNames, target, isCurrent) {
+    const names = Array.from(sourceNames || []);
+    const matches = new Map();
+    const exact = new Set();
+    const options = new Map((target.getData() || []).map(item => [item.value, item]));
+    const exclude = target.getExclude();
+
+    function load(start, pageNum) {
+        if (!isCurrent()) return;
+        if (start >= names.length) {
+            target.setData(Array.from(options.values()));
+            target.setValues(names.map(name => exact.has(name) ? name : matches.get(name.toUpperCase())).filter(Boolean));
+            return;
+        }
+        const batch = names.slice(start, start + 200);
+        doPoster(url, {
+            id, type: 'target', pageNum, pageSize: 200, tableNames: batch.join('|'), exclude
+        }, function(res) {
+            if (!isCurrent()) return;
+            if (!res.success) {
+                bootGrowl(res.message || "加载目标表失败", "danger");
+                return;
+            }
+            const page = res.data || {};
+            (page.data || []).forEach(row => {
+                const name = row.name;
+                const type = row.type || 'TABLE';
+                options.set(name, {value: name, label: name + ' (' + type + ')', data: {type}});
+                const key = name.toUpperCase();
+                exact.add(name);
+                if (!matches.has(key)) matches.set(key, name);
+                else if (matches.get(key) !== name) matches.set(key, null);
+            });
+            if (pageNum * (page.pageSize || 200) < page.total) {
+                load(start, pageNum + 1);
+            } else {
+                load(start + batch.length, 1);
+            }
+        });
+    }
+    load(0, 1);
+}
+
 function initSelect(selector){
     return selector.dbSelect({
         type: 'single'

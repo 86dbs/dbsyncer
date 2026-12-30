@@ -3,6 +3,7 @@
  */
 package org.dbsyncer.sdk.connector.database;
 
+import org.dbsyncer.common.model.Paging;
 import org.dbsyncer.common.model.Result;
 import org.dbsyncer.common.util.CollectionUtils;
 import org.dbsyncer.common.util.StringUtil;
@@ -52,6 +53,7 @@ import org.springframework.util.Assert;
 
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Types;
@@ -65,6 +67,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
@@ -109,28 +113,93 @@ public abstract class AbstractDatabaseConnector extends AbstractConnector implem
     }
 
     @Override
-    public List<Table> getTable(DatabaseConnectorInstance connectorInstance, ConnectorServiceContext context) {
-        return connectorInstance.execute(databaseTemplate -> {
-            SimpleConnection connection = databaseTemplate.getSimpleConnection();
-            Connection conn = connection.getConnection();
-            // 兼容处理 schema 和 catalog
-            String effectiveCatalog = getCatalog(context.getCatalog(), conn);
-            String effectiveSchema = getSchema(context.getSchema(), conn);
+    public List<Table> getTable(DatabaseConnectorInstance instance, ConnectorServiceContext context) {
+        List<Table> tables = new ArrayList<>();
+        scanTables(instance, context, null, tables::add);
+        return tables;
+    }
 
-            String[] types = {TableTypeEnum.TABLE.getCode(), TableTypeEnum.VIEW.getCode(), TableTypeEnum.MATERIALIZED_VIEW.getCode()};
-            final ResultSet rs = conn.getMetaData().getTables(effectiveCatalog, effectiveSchema, null, types);
-            logger.info("Using connector type: {}, catalog: {}, schema: {}", getConnectorType(), effectiveCatalog, effectiveSchema);
-            List<Table> tables = new ArrayList<>();
-            while (rs.next()) {
-                final String tableName = rs.getString("TABLE_NAME");
-                final String tableType = rs.getString("TABLE_TYPE");
-                Table table = new Table();
-                table.setName(tableName);
-                table.setType(tableType);
-                tables.add(table);
-            }
-            return tables;
+    @Override
+    public void scanTables(DatabaseConnectorInstance instance, ConnectorServiceContext context,
+                           String exactName, Consumer<Table> consumer) {
+        instance.execute(template -> {
+            Connection connection = template.getSimpleConnection().getConnection();
+            scanTableRows(connection, context, exactName, consumer);
+            return null;
         });
+    }
+
+    protected CatalogQuery catalogQuery(Connection connection, ConnectorServiceContext context) throws SQLException {
+        return null;
+    }
+
+    @Override
+    public List<Table> tableBatch(DatabaseConnectorInstance instance, ConnectorServiceContext context,
+                                  String after, List<String> names) {
+        return instance.execute(template -> {
+            Connection connection = template.getSimpleConnection().getConnection();
+            CatalogQuery query = catalogQuery(connection, context);
+            return query == null ? null : query.batch(connection, after, names);
+        });
+    }
+
+    @Override
+    public Paging<Table> pageTables(DatabaseConnectorInstance instance, ConnectorServiceContext context,
+                                    String keyword, boolean mainOnly, int pageNum, int pageSize) {
+        return instance.execute(template -> {
+            Connection connection = template.getSimpleConnection().getConnection();
+            CatalogQuery query = catalogQuery(connection, context);
+            return query == null ? null : query.page(connection, keyword, mainOnly, pageNum, pageSize);
+        });
+    }
+
+    protected void scanTableRows(Connection connection, ConnectorServiceContext context, String exactName,
+                                 Consumer<Table> consumer) throws SQLException {
+        String[] types = {TableTypeEnum.TABLE.getCode(), TableTypeEnum.VIEW.getCode(),
+                TableTypeEnum.MATERIALIZED_VIEW.getCode()};
+        DatabaseMetaData metadata = connection.getMetaData();
+        try (ResultSet rows = metadata.getTables(getCatalog(context.getCatalog(), connection),
+                getSchema(context.getSchema(), connection), exactName, types)) {
+            while (rows.next()) {
+                emitTable(rows.getString("TABLE_NAME"), rows.getString("TABLE_TYPE"), exactName, consumer);
+            }
+        }
+    }
+
+    /** 目录 SQL 前两列分别为表名和类型。使用驱动游标，不构建中间 List<Map>。 */
+    protected final void scanCatalogQuery(Connection connection, String sql, String owner, String exactName,
+                                          Function<String, String> typeMapper, Consumer<Table> consumer) throws SQLException {
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            int index = 1;
+            if (owner != null) {
+                statement.setString(index++, owner);
+            }
+            if (exactName != null) {
+                statement.setString(index, exactName);
+            }
+            String driver = connection.getMetaData().getDriverName();
+            // Connector/J 用 MIN_VALUE 打开流式读取；DuckDB 的游标不支持设置 fetchSize。
+            if (driver != null && driver.contains("MySQL Connector")) {
+                statement.setFetchSize(Integer.MIN_VALUE);
+            } else if (driver == null || !driver.contains("DuckDB")) {
+                statement.setFetchSize(512);
+            }
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    emitTable(rows.getString(1), typeMapper.apply(rows.getString(2)), exactName, consumer);
+                }
+            }
+        }
+    }
+
+    private void emitTable(String name, String type, String exactName, Consumer<Table> consumer) {
+        if (StringUtil.isBlank(name) || (exactName != null && !exactName.equals(name))) {
+            return;
+        }
+        Table table = new Table();
+        table.setName(name);
+        table.setType(type);
+        consumer.accept(table);
     }
 
     @Override

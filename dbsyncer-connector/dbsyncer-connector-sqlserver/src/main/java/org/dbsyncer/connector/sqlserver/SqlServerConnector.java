@@ -3,6 +3,7 @@
  */
 package org.dbsyncer.connector.sqlserver;
 
+import org.dbsyncer.common.model.Paging;
 import org.dbsyncer.common.util.CollectionUtils;
 import org.dbsyncer.common.util.DateFormatUtil;
 import org.dbsyncer.common.util.StringUtil;
@@ -14,7 +15,9 @@ import org.dbsyncer.sdk.config.CommandConfig;
 import org.dbsyncer.sdk.config.DatabaseConfig;
 import org.dbsyncer.sdk.config.SqlBuilderConfig;
 import org.dbsyncer.sdk.connector.ConfigValidator;
+import org.dbsyncer.sdk.connector.ConnectorServiceContext;
 import org.dbsyncer.sdk.connector.database.AbstractDatabaseConnector;
+import org.dbsyncer.sdk.connector.database.CatalogQuery;
 import org.dbsyncer.sdk.connector.database.Database;
 import org.dbsyncer.sdk.connector.database.DatabaseConnectorInstance;
 import org.dbsyncer.sdk.connector.database.DatabaseTemplate;
@@ -22,22 +25,28 @@ import org.dbsyncer.sdk.connector.database.ds.SimpleConnection;
 import org.dbsyncer.sdk.constant.ConnectorConstant;
 import org.dbsyncer.sdk.constant.DatabaseConstant;
 import org.dbsyncer.sdk.enums.ListenerTypeEnum;
+import org.dbsyncer.sdk.enums.TableTypeEnum;
 import org.dbsyncer.sdk.listener.DatabaseQuartzListener;
 import org.dbsyncer.sdk.listener.Listener;
 import org.dbsyncer.sdk.model.Field;
 import org.dbsyncer.sdk.model.PageSql;
+import org.dbsyncer.sdk.model.Table;
 import org.dbsyncer.sdk.model.ValidateSyncTask;
 import org.dbsyncer.sdk.plugin.ReaderContext;
 import org.dbsyncer.sdk.schema.SchemaResolver;
 import org.dbsyncer.sdk.util.PrimaryKeyUtil;
 
 import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * SqlServer连接器实现
@@ -47,6 +56,13 @@ import java.util.Map;
  * @Date 2022-05-22 22:56
  */
 public final class SqlServerConnector extends AbstractDatabaseConnector {
+    private static final String TABLE_NAME_COLLATION = "Latin1_General_100_BIN2";
+    private static final String QUERY_TABLE_PAGE = "SELECT TABLE_NAME, TABLE_TYPE, total_count"
+            + " FROM (SELECT TABLE_NAME, TABLE_TYPE,"
+            + " ROW_NUMBER() OVER (ORDER BY TABLE_NAME COLLATE " + TABLE_NAME_COLLATION + ") AS row_num,"
+            + " COUNT(*) OVER () AS total_count%s) AS catalog_rows"
+            + " WHERE row_num = 1 OR row_num BETWEEN ? AND ? ORDER BY row_num";
+
     private final String QUERY_DATABASE = "SELECT name FROM SYS.DATABASES WHERE database_id > 4 order by name";
     private final String QUERY_SCHEMA = "SELECT name FROM sys.schemas WHERE name NOT IN ('sys','INFORMATION_SCHEMA','db_owner','db_accessadmin','db_securityadmin','db_ddladmin','db_backupoperator','db_datareader','db_datawriter','db_denydatareader','db_denydatawriter') order by name";
     private final String QUERY_TABLE_IDENTITY = "select is_identity from sys.columns where object_id = object_id('%s') and is_identity > 0";
@@ -346,6 +362,106 @@ public final class SqlServerConnector extends AbstractDatabaseConnector {
             return list;
         }
         return result;
+    }
+
+    private String tableCatalogSql(ConnectorServiceContext context, Connection connection) throws SQLException {
+        String catalog = getCatalog(context.getCatalog(), connection);
+        String prefix = StringUtil.isBlank(catalog) ? "" : "[" + catalog.replace("]", "]]") + "].";
+        return " FROM " + prefix + "INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = ?";
+    }
+
+    private Table readTable(ResultSet rows) throws SQLException {
+        Table table = new Table();
+        table.setName(rows.getString("TABLE_NAME"));
+        table.setType("BASE TABLE".equals(rows.getString("TABLE_TYPE"))
+                ? TableTypeEnum.TABLE.getCode() : TableTypeEnum.VIEW.getCode());
+        return table;
+    }
+
+    @Override
+    protected CatalogQuery catalogQuery(Connection connection, ConnectorServiceContext context) throws SQLException {
+        return new CatalogQuery("SELECT TABLE_NAME AS table_name, CASE WHEN TABLE_TYPE = 'BASE TABLE'"
+                + " THEN 'TABLE' ELSE 'VIEW' END AS table_type" + tableCatalogSql(context, connection),
+                getSchema(context.getSchema(), connection), CatalogQuery.Dialect.SQL_SERVER);
+    }
+
+    @Override
+    public Paging<Table> pageTables(DatabaseConnectorInstance instance, ConnectorServiceContext context,
+                                    String keyword, boolean mainOnly, int pageNum, int pageSize) {
+        String searchKey = StringUtil.trimToEmpty(keyword).toUpperCase(Locale.ROOT);
+        boolean hasKeyword = !searchKey.isEmpty();
+        long offset = ((long) pageNum - 1) * pageSize;
+        return instance.execute(template -> {
+            Connection connection = template.getSimpleConnection().getConnection();
+            String schema = getSchema(context.getSchema(), connection);
+            String sql = buildTablePageSql(context, connection, mainOnly, hasKeyword);
+            return template.query(sql, statement -> {
+                int index = 1;
+                statement.setString(index++, schema);
+                if (hasKeyword) {
+                    statement.setNString(index++, searchKey);
+                }
+                statement.setLong(index++, offset + 1);
+                statement.setLong(index, offset + pageSize);
+            }, rows -> {
+                return readTablePage(rows, pageNum, pageSize);
+            });
+        });
+    }
+
+    private String buildTablePageSql(ConnectorServiceContext context, Connection connection,
+                                     boolean mainOnly, boolean hasKeyword) throws SQLException {
+        StringBuilder filter = new StringBuilder(tableCatalogSql(context, connection));
+        if (mainOnly) {
+            filter.append(" AND TABLE_TYPE = 'BASE TABLE'");
+        }
+        if (hasKeyword) {
+            // CHARINDEX 将表名中的 % 和 _ 视为普通字符。
+            filter.append(" AND CHARINDEX(?, UPPER(TABLE_NAME) COLLATE ").append(TABLE_NAME_COLLATION).append(") > 0");
+        }
+        return String.format(QUERY_TABLE_PAGE, filter);
+    }
+
+    private Paging<Table> readTablePage(ResultSet rows, int pageNum, int pageSize) throws SQLException {
+        Paging<Table> page = new Paging<>(pageNum, pageSize);
+        if (!rows.next()) {
+            return page;
+        }
+        // 查询始终包含首行以保留越界页的总数，非首页跳过该行。
+        page.setTotal(rows.getLong("total_count"));
+        if (pageNum == 1) {
+            page.getData().add(readTable(rows));
+        }
+        while (rows.next()) {
+            page.getData().add(readTable(rows));
+        }
+        return page;
+    }
+
+    @Override
+    public void scanTables(DatabaseConnectorInstance instance, ConnectorServiceContext context,
+                           String exactName, Consumer<Table> consumer) {
+        instance.execute(template -> {
+            Connection connection = template.getSimpleConnection().getConnection();
+            String sql = "SELECT TABLE_NAME, TABLE_TYPE" + tableCatalogSql(context, connection)
+                    + (exactName == null ? " ORDER BY TABLE_NAME COLLATE " + TABLE_NAME_COLLATION : " AND TABLE_NAME = ?");
+            try (PreparedStatement statement = connection.prepareStatement(sql, ResultSet.TYPE_FORWARD_ONLY,
+                    ResultSet.CONCUR_READ_ONLY)) {
+                statement.setString(1, getSchema(context.getSchema(), connection));
+                if (exactName != null) {
+                    statement.setString(2, exactName);
+                }
+                try (ResultSet rows = statement.executeQuery()) {
+                    while (rows.next()) {
+                        Table table = readTable(rows);
+                        if (exactName == null || exactName.equals(table.getName())) {
+                            consumer.accept(table);
+                        }
+                    }
+                }
+            }
+            return null;
+        });
     }
 
     @Override

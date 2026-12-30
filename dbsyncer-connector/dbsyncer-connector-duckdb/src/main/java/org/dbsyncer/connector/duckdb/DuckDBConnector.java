@@ -13,6 +13,7 @@ import org.dbsyncer.sdk.connector.ConfigValidator;
 import org.dbsyncer.sdk.connector.ConnectorServiceContext;
 import org.dbsyncer.sdk.connector.DefaultConnectorServiceContext;
 import org.dbsyncer.sdk.connector.database.AbstractDatabaseConnector;
+import org.dbsyncer.sdk.connector.database.CatalogQuery;
 import org.dbsyncer.sdk.connector.database.Database;
 import org.dbsyncer.sdk.connector.database.DatabaseConnectorInstance;
 import org.dbsyncer.sdk.constant.DatabaseConstant;
@@ -31,11 +32,12 @@ import org.dbsyncer.sdk.schema.SchemaResolver;
 import org.dbsyncer.sdk.util.PrimaryKeyUtil;
 
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * DuckDB 连接器（本地文件库，可作为 Mapping 源/目标）。
@@ -55,7 +57,7 @@ public final class DuckDBConnector extends AbstractDatabaseConnector {
 
     private static final String QUERY_TABLES =
             "SELECT table_name, table_type FROM information_schema.tables "
-                    + "WHERE table_schema = ? ORDER BY table_name";
+                    + "WHERE table_schema = ?";
 
     private final DuckDBConfigValidator configValidator = new DuckDBConfigValidator();
     private final DuckDBSchemaResolver schemaResolver = new DuckDBSchemaResolver();
@@ -110,26 +112,23 @@ public final class DuckDBConnector extends AbstractDatabaseConnector {
     }
 
     @Override
-    public List<Table> getTable(DatabaseConnectorInstance connectorInstance, ConnectorServiceContext context) {
-        String schema = resolveSchema(context);
-        return connectorInstance.execute(databaseTemplate -> {
-            List<Map<String, Object>> rows = databaseTemplate.queryForList(QUERY_TABLES, schema);
-            if (CollectionUtils.isEmpty(rows)) {
-                return new ArrayList<>();
-            }
-            List<Table> tables = new ArrayList<>(rows.size());
-            for (Map<String, Object> row : rows) {
-                String name = stringVal(row, "table_name", "TABLE_NAME");
-                if (StringUtil.isBlank(name)) {
-                    continue;
-                }
-                Table table = new Table();
-                table.setName(name);
-                table.setType(resolveTableType(stringVal(row, "table_type", "TABLE_TYPE")));
-                tables.add(table);
-            }
-            return tables;
-        });
+    protected CatalogQuery catalogQuery(Connection connection, ConnectorServiceContext context) throws SQLException {
+        String owner = resolveSchema(context);
+        return StringUtil.isBlank(owner) ? null : new CatalogQuery("SELECT TABLE_NAME AS table_name,"
+                + " CASE WHEN TABLE_TYPE = 'VIEW' THEN 'VIEW' ELSE 'TABLE' END AS table_type"
+                + " FROM information_schema.tables WHERE TABLE_SCHEMA = ?"
+                + " AND TABLE_TYPE IN ('BASE TABLE','TABLE','VIEW')", owner);
+    }
+
+    @Override
+    protected void scanTableRows(Connection connection, ConnectorServiceContext context, String exactName,
+                                 Consumer<Table> consumer) throws SQLException {
+        String owner = resolveSchema(context);
+        if (StringUtil.isBlank(owner)) {
+            return;
+        }
+        String sql = QUERY_TABLES + (exactName == null ? "" : " AND table_name = ?");
+        scanCatalogQuery(connection, sql, owner, exactName, DuckDBConnector::resolveTableType, consumer);
     }
 
     @Override
@@ -345,24 +344,6 @@ public final class DuckDBConnector extends AbstractDatabaseConnector {
             return TableTypeEnum.VIEW.getCode();
         }
         return TableTypeEnum.TABLE.getCode();
-    }
-
-    private static Object firstNonNull(Map<String, Object> row, String... keys) {
-        if (row == null || keys == null) {
-            return null;
-        }
-        for (String key : keys) {
-            Object val = row.get(key);
-            if (val != null) {
-                return val;
-            }
-        }
-        return null;
-    }
-
-    private static String stringVal(Map<String, Object> row, String... keys) {
-        Object val = firstNonNull(row, keys);
-        return val == null ? null : String.valueOf(val);
     }
 
     private static final class UpsertContext {

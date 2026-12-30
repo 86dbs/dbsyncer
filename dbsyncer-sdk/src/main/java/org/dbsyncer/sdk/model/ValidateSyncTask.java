@@ -145,7 +145,7 @@ public class ValidateSyncTask extends ConfigModel {
     }
 
     public void setSourceTable(List<Table> sourceTable) {
-        this.sourceTable = sourceTable;
+        this.sourceTable = Table.customTables(sourceTable);
     }
 
     public String getTargetConnectorId() {
@@ -177,7 +177,7 @@ public class ValidateSyncTask extends ConfigModel {
     }
 
     public void setTargetTable(List<Table> targetTable) {
-        this.targetTable = targetTable;
+        this.targetTable = Table.customTables(targetTable);
     }
 
     public String getTrigger() {

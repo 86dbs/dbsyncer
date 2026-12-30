@@ -2,6 +2,7 @@ package org.dbsyncer.sdk.model;
 
 import org.dbsyncer.sdk.enums.TableTypeEnum;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 
@@ -36,6 +37,21 @@ public class Table {
      * 扩展配置
      */
     private Properties extInfo = new Properties();
+
+    // 兼容旧配置中的物理表快照，避免复制或更新任务时再次序列化整个目录。
+    public static List<Table> customTables(List<Table> tables) {
+        if (tables == null) {
+            return null;
+        }
+        List<Table> custom = new ArrayList<>();
+        for (Table table : tables) {
+            if (table != null && (TableTypeEnum.SQL.getCode().equals(table.getType())
+                    || TableTypeEnum.SEMI.getCode().equals(table.getType()))) {
+                custom.add(table);
+            }
+        }
+        return custom;
+    }
 
     public String getName() {
         return name;

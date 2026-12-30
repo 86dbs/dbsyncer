@@ -215,68 +215,7 @@
      * @param {Object} targetTableSelect 目标下拉实例
      */
     function syncTargetSelectionBySource(sourceNames, targetTableSelect, isCurrent) {
-        if (!Array.isArray(sourceNames) || sourceNames.length === 0) {
-            targetTableSelect.setValues([]);
-            return;
-        }
-        doPoster("/mapping/searchTables", {
-            id: $("#mappingId").val(),
-            type: 'target',
-            pageNum: 1,
-            pageSize: sourceNames.length,
-            searchKey: '',
-            tableNames: sourceNames.join('|'),
-            exclude: targetTableSelect.getExclude()
-        }, function (res) {
-            if (!isCurrent()) {
-                return;
-            }
-            if (res.success !== true) {
-                bootGrowl(res.message || "加载目标表失败", "danger");
-                return;
-            }
-            const paging = res.data || {};
-            const targetData = convertPagingToSelectData(paging);
-            // 5. 合并新旧数据 + 去重（核心：避免重复添加选项）
-            const mergedMap = {}; // 用对象做去重：key=表名，value=选项
-
-            // 先把【下拉框已有的数据】放入map（保留历史选项）
-            (targetTableSelect.getData() || []).forEach(function(item) {
-                if (item && item.value) {
-                    mergedMap[item.value] = item;
-                }
-            });
-            // 再把【本次查询到的新目标表】放入map（重复会覆盖，保证最新）
-            targetData.forEach(function(item) {
-                if (item && item.value) {
-                    mergedMap[item.value] = item;
-                }
-            });
-            // 把去重后的map转回数组，更新到下拉框
-            const mergedData = Object.keys(mergedMap).map(function(key) {
-                return mergedMap[key];
-            });
-            targetTableSelect.setData(mergedData);
-            // 6. 自动选中：从目标表里，匹配出与源表对应的项
-            const targetNameMap = {}; // key=UPPERCASE_NAME, value=real_value
-            targetData.forEach(function(item) {
-                if (item && item.value) {
-                    targetNameMap[String(item.value).toUpperCase()] = item.value;
-                }
-            });
-            // 筛选出源表名在目标表中存在的（大小写不敏感），并回填目标真实值
-            const matched = (sourceNames || []).map(function(name) {
-                if (!name) {
-                    return null;
-                }
-                return targetNameMap[String(name).toUpperCase()] || null;
-            }).filter(function(name) {
-                return !!name;
-            });
-            // 7. 设置下拉框选中项
-            targetTableSelect.setValues(matched);
-
-        });
+        matchSelectedTables("/mapping/searchTables", $("#mappingId").val(), sourceNames, targetTableSelect, isCurrent);
     }
 
     function bindTableRefresh(refreshSelectors) {
@@ -318,6 +257,8 @@
             let targetItems = targetSelector.getSelectedItems();
             m.sourceType = sourceItems.length > 0 ? (sourceItems[0].data.type || 'TABLE') : 'TABLE';
             m.targetType = targetItems.length > 0 ? (targetItems[0].data.type || 'TABLE') : 'TABLE';
+            m.sourceTypes = sourceItems.map(item => item.data.type || 'TABLE').join('|');
+            m.targetTypes = targetItems.map(item => item.data.type || 'TABLE').join('|');
             m.sourceTablePK = $("#sourceTablePK").val();
             m.targetTablePK = $("#targetTablePK").val();
             const $btn = $(this);

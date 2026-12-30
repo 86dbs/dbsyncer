@@ -9,16 +9,15 @@ import org.dbsyncer.connector.oceanbaseoracle.schema.OceanBaseOracleSchemaResolv
 import org.dbsyncer.connector.oceanbaseoracle.validator.OceanBaseOracleConfigValidator;
 import org.dbsyncer.connector.oracle.OracleConnector;
 import org.dbsyncer.sdk.SdkException;
-import org.dbsyncer.sdk.config.CommandConfig;
 import org.dbsyncer.sdk.config.DatabaseConfig;
 import org.dbsyncer.sdk.config.SqlBuilderConfig;
 import org.dbsyncer.sdk.connector.ConfigValidator;
 import org.dbsyncer.sdk.connector.ConnectorInstance;
 import org.dbsyncer.sdk.connector.ConnectorServiceContext;
+import org.dbsyncer.sdk.connector.database.CatalogQuery;
 import org.dbsyncer.sdk.connector.database.Database;
 import org.dbsyncer.sdk.connector.database.DatabaseConnectorInstance;
 import org.dbsyncer.sdk.connector.database.DatabaseTemplate;
-import org.dbsyncer.sdk.connector.database.ds.SimpleConnection;
 import org.dbsyncer.sdk.enums.ListenerTypeEnum;
 import org.dbsyncer.sdk.enums.TableTypeEnum;
 import org.dbsyncer.sdk.listener.DatabaseQuartzListener;
@@ -32,13 +31,13 @@ import java.sql.Clob;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -153,77 +152,35 @@ public final class OceanBaseOracleConnector extends OracleConnector {
         });
     }
 
+    @Override
+    protected CatalogQuery catalogQuery(Connection connection, ConnectorServiceContext context) {
+        String owner = getSchema(context.getSchema(), connection);
+        return StringUtil.isBlank(owner) ? null : new CatalogQuery(
+                "SELECT table_name, 'TABLE' AS table_type FROM all_tables WHERE owner = ?",
+                owner, CatalogQuery.Dialect.ORACLE);
+    }
+
     /**
      * 按 Schema(OWNER) 列出物理表；不走 JDBC DatabaseMetaData，避免 oceanbase-client 空结果。
      * <p>整库迁移暂时不返回视图 / 物化视图。
      */
     @Override
-    public List<Table> getTable(DatabaseConnectorInstance connectorInstance, ConnectorServiceContext context) {
+    public void scanTables(DatabaseConnectorInstance instance, ConnectorServiceContext context,
+                           String exactName, Consumer<Table> consumer) {
         String schema = context == null ? null : context.getSchema();
-        if (StringUtil.isBlank(schema)) {
-            schema = resolveCurrentUser(connectorInstance);
+        String owner = StringUtil.isBlank(schema) ? resolveCurrentUser(instance) : schema;
+        if (StringUtil.isBlank(owner)) {
+            return;
         }
-        if (StringUtil.isBlank(schema)) {
-            return Collections.emptyList();
-        }
-        final String owner = schema.trim().toUpperCase(Locale.ROOT);
-        return connectorInstance.execute(databaseTemplate -> {
-            // 整库迁移暂不查 ALL_VIEWS / ALL_MVIEWS
-            List<Map<String, Object>> rows = databaseTemplate.queryForList(QUERY_TABLES, owner);
-            if (CollectionUtils.isEmpty(rows)) {
-                return Collections.emptyList();
-            }
-            List<Table> tables = new ArrayList<>(rows.size());
-            for (Map<String, Object> row : rows) {
-                Object nameValue = getIgnoreCase(row, "OBJECT_NAME");
-                if (nameValue == null) {
-                    nameValue = getIgnoreCase(row, "TABLE_NAME");
-                }
-                if (nameValue == null || StringUtil.isBlank(String.valueOf(nameValue))) {
-                    continue;
-                }
-                Table table = new Table();
-                table.setName(String.valueOf(nameValue));
-                table.setType(resolveTableType(getIgnoreCase(row, "OBJECT_TYPE")));
-                tables.add(table);
-            }
-            return tables;
+        instance.execute(template -> {
+            String sql = QUERY_TABLES + (exactName == null ? "" : " AND TABLE_NAME = ?");
+            scanCatalogQuery(template.getSimpleConnection().getConnection(), sql, owner.trim().toUpperCase(Locale.ROOT),
+                    exactName, type -> TableTypeEnum.TABLE.getCode(), consumer);
+            return null;
         });
     }
 
-    private static String resolveTableType(Object typeValue) {
-        if (typeValue == null) {
-            return TableTypeEnum.TABLE.getCode();
-        }
-        String type = String.valueOf(typeValue).trim().toUpperCase(Locale.ROOT);
-        if (type.contains("VIEW") && type.contains("MATERIALIZED")) {
-            return TableTypeEnum.MATERIALIZED_VIEW.getCode();
-        }
-        if ("VIEW".equals(type)) {
-            return TableTypeEnum.VIEW.getCode();
-        }
-        return TableTypeEnum.TABLE.getCode();
-    }
-
-    private static Object getIgnoreCase(Map<String, Object> row, String key) {
-        if (row == null || StringUtil.isBlank(key)) {
-            return null;
-        }
-        Object value = row.get(key);
-        if (value != null) {
-            return value;
-        }
-        for (Map.Entry<String, Object> entry : row.entrySet()) {
-            if (entry.getKey() != null && key.equalsIgnoreCase(entry.getKey())) {
-                return entry.getValue();
-            }
-        }
-        return null;
-    }
-
-    /**
-     * 从连接用户名解析 Schema：{@code SYS@oracle_t1} → {@code SYS}。
-     */
+    /** 从连接用户名解析 Schema，例如 SYS@oracle_t1 对应 SYS。 */
     private static String resolveCurrentUser(DatabaseConnectorInstance connectorInstance) {
         if (connectorInstance == null || connectorInstance.getConfig() == null) {
             return null;

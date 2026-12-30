@@ -31,6 +31,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.Assert;
 
 import javax.annotation.Resource;
+import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -318,6 +319,31 @@ public final class TableGroupProfileImpl implements TableGroupProfile {
         condition.addFilter(ConfigConstant.TABLE_GROUP_SOURCE_TABLE, sourceTable);
         condition.addFilter(ConfigConstant.TABLE_GROUP_TARGET_TABLE, targetTable);
         return operationTemplate.count(StorageEnum.TABLE_GROUP, condition) > 0;
+    }
+
+    @Override
+    public Map.Entry<String, String> findExistingTablePair(String taskId, String[] sources, String[] targets) {
+        Assert.isTrue(sources.length == targets.length, "数据源表和目标源表关系必须为一组");
+        // 仅查表名，按完整关系配对，不能对两列分别使用 IN。
+        final int batchSize = 500;
+        for (int start = 0; start < sources.length; start += batchSize) {
+            int count = Math.min(batchSize, sources.length - start);
+            Object[] args = new Object[1 + count * 2];
+            args[0] = taskId;
+            for (int i = 0; i < count; i++) {
+                args[1 + i * 2] = sources[start + i];
+                args[2 + i * 2] = targets[start + i];
+            }
+            String sql = "SELECT SOURCE_TABLE AS src, TARGET_TABLE AS dst FROM dbsyncer_table_group"
+                    + " WHERE TASK_ID=? AND (SOURCE_TABLE, TARGET_TABLE) IN ("
+                    + String.join(",", Collections.nCopies(count, "(?,?)")) + ") LIMIT 1";
+            List<Map<String, Object>> rows = storageService.queryList(ExecuteRequest.of(sql, args));
+            if (!rows.isEmpty()) {
+                Map<String, Object> row = rows.get(0);
+                return new AbstractMap.SimpleImmutableEntry<>((String) row.get("src"), (String) row.get("dst"));
+            }
+        }
+        return null;
     }
 
     private void addTableGroupDetailMeta(String tableGroupId) {

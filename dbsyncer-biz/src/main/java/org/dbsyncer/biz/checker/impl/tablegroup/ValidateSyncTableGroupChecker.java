@@ -42,8 +42,8 @@ public class ValidateSyncTableGroupChecker extends TableGroupChecker {
     private ValidateSyncProfile validateSyncProfile;
 
     @Override
-    public ConfigModel checkAddConfigModel(Map<String, String> params) {
-        logger.info("params:{}", params);
+    protected TableGroup buildTableGroup(Map<String, String> params, boolean matched, boolean pairsChecked) {
+        logger.debug("params:{}", params);
         String taskId = params.get("taskId");
         String sourceTable = params.get("sourceTable");
         String targetTable = params.get("targetTable");
@@ -60,14 +60,19 @@ public class ValidateSyncTableGroupChecker extends TableGroupChecker {
         ValidateSyncTask task = validateSyncProfile.get(taskId);
         Assert.notNull(task, "task can not be null.");
 
-        // 检查是否存在重复映射关系
-        checkRepeatedTable(taskId, sourceTable, targetTable);
+        if (!pairsChecked) {
+            checkRepeatedTable(taskId, sourceTable, targetTable);
+        }
 
         // 获取连接器信息
         TableGroup tableGroup = new TableGroup();
         tableGroup.setTaskId(taskId);
-        Table source = findTable(task.getSourceTable(), sourceTable, sourceType);
-        Table target = findTable(task.getTargetTable(), targetTable, targetType);
+        Table source = matched && !isCustom(sourceType) ? physicalTable(sourceTable, sourceType) : resolveTable(
+                ConnectorServiceContextUtil.buildConnectorServiceContext(task, true),
+                task.getSourceTable(), sourceTable, sourceType);
+        Table target = matched && !isCustom(targetType) ? physicalTable(targetTable, targetType) : resolveTable(
+                ConnectorServiceContextUtil.buildConnectorServiceContext(task, false),
+                task.getTargetTable(), targetTable, targetType);
         tableGroup.setSourceTable(updateTableColumn(task, ConnectorInstanceUtil.SOURCE_SUFFIX, sourceTablePK, source));
         tableGroup.setTargetTable(updateTableColumn(task, ConnectorInstanceUtil.TARGET_SUFFIX, targetTablePK, target));
 

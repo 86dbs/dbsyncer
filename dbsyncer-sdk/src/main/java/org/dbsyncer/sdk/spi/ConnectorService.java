@@ -3,6 +3,7 @@
  */
 package org.dbsyncer.sdk.spi;
 
+import org.dbsyncer.common.model.Paging;
 import org.dbsyncer.common.model.Result;
 import org.dbsyncer.common.util.StringUtil;
 import org.dbsyncer.sdk.SdkException;
@@ -28,6 +29,7 @@ import org.dbsyncer.sdk.storage.StorageService;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 /**
  * 连接器基础功能
@@ -93,6 +95,32 @@ public interface ConnectorService<I extends ConnectorInstance, C extends Connect
      * 获取所有表名
      */
     List<Table> getTable(I connectorInstance, ConnectorServiceContext context);
+
+    /** 按名称游标或指定名称批量读取目录。返回 null 表示需要使用流式目录。 */
+    default List<Table> tableBatch(I instance, ConnectorServiceContext context, String after, List<String> names) {
+        return null;
+    }
+
+    /** 无本地排除项时由数据库过滤和分页。未实现时返回 null，调用方改用 scanTables。 */
+    default Paging<Table> pageTables(I instance, ConnectorServiceContext context, String keyword,
+                                     boolean mainOnly, int pageNum, int pageSize) {
+        return null;
+    }
+
+    /**
+     * 遍历物理表，顺序由驱动决定。exactName 非空时仅返回同名对象。
+     */
+    default void scanTables(I instance, ConnectorServiceContext context, String exactName, Consumer<Table> consumer) {
+        getTable(instance, context).stream()
+                .filter(table -> table != null && StringUtil.isNotBlank(table.getName()))
+                .filter(table -> exactName == null || exactName.equals(table.getName()))
+                .forEachOrdered(consumer);
+    }
+
+    /** 关键词是普通文本。支持的连接器先缩小候选范围，调用方统一复核并分页。 */
+    default void scanMatchingTables(I instance, ConnectorServiceContext context, String keyword, Consumer<Table> consumer) {
+        scanTables(instance, context, null, consumer);
+    }
 
     /**
      * 获取表元信息

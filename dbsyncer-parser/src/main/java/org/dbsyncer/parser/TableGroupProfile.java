@@ -8,6 +8,7 @@ import org.dbsyncer.parser.model.TableGroup;
 import org.dbsyncer.sdk.storage.ExecuteRequest;
 
 import java.util.List;
+import java.util.Map;
 import java.util.function.Consumer;
 
 /**
@@ -103,6 +104,9 @@ public interface TableGroupProfile {
      * 是否已存在相同源表+目标表映射（库侧等值查询，不扫全表）。
      */
     boolean existTableGroup(String taskId, String sourceTable, String targetTable);
+
+    /** 仅检查同一任务中的完整源表、目标表对。无重复时返回 null。 */
+    Map.Entry<String, String> findExistingTablePair(String taskId, String[] sources, String[] targets);
 
     /**
      * 表映射总数。

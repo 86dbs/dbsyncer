@@ -45,20 +45,16 @@ import org.dbsyncer.sdk.util.PrimaryKeyUtil;
 import org.elasticsearch.ElasticsearchException;
 import org.elasticsearch.action.admin.cluster.health.ClusterHealthRequest;
 import org.elasticsearch.action.admin.cluster.health.ClusterHealthResponse;
-import org.elasticsearch.action.admin.indices.alias.get.GetAliasesRequest;
 import org.elasticsearch.action.bulk.BulkRequest;
 import org.elasticsearch.action.delete.DeleteRequest;
 import org.elasticsearch.action.index.IndexRequest;
 import org.elasticsearch.action.search.SearchRequest;
 import org.elasticsearch.action.search.SearchResponse;
 import org.elasticsearch.action.update.UpdateRequest;
-import org.elasticsearch.client.GetAliasesResponse;
-import org.elasticsearch.client.IndicesClient;
 import org.elasticsearch.client.RequestOptions;
 import org.elasticsearch.client.RestHighLevelClient;
 import org.elasticsearch.client.indices.GetIndexRequest;
 import org.elasticsearch.client.indices.GetIndexResponse;
-import org.elasticsearch.cluster.metadata.AliasMetadata;
 import org.elasticsearch.cluster.metadata.MappingMetadata;
 import org.elasticsearch.common.unit.TimeValue;
 import org.elasticsearch.common.xcontent.XContentHelper;
@@ -82,8 +78,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Properties;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -170,26 +166,33 @@ public final class ElasticsearchConnector extends AbstractConnector implements C
     }
 
     @Override
-    public List<Table> getTable(ESConnectorInstance connectorInstance, ConnectorServiceContext context) {
-        try {
-            IndicesClient indices = connectorInstance.getConnection().indices();
-            GetAliasesRequest aliasesRequest = new GetAliasesRequest();
-            GetAliasesResponse indicesAlias = indices.getAlias(aliasesRequest, RequestOptions.DEFAULT);
-            Map<String, Set<AliasMetadata>> aliases = indicesAlias.getAliases();
-            if (!CollectionUtils.isEmpty(aliases)) {
-                // 排除系统索引
-                return aliases.keySet().stream().filter(index -> !StringUtil.startsWith(index, StringUtil.POINT)).map(name -> {
-                    Table table = new Table();
-                    table.setName(name);
-                    table.setType(TableTypeEnum.TABLE.getCode());
-                    return table;
-                }).collect(Collectors.toList());
-            }
-            return new ArrayList<>();
-        } catch (IOException e) {
-            logger.error(e.getMessage());
-            throw new ElasticsearchException(e);
+    public List<Table> getTable(ESConnectorInstance instance, ConnectorServiceContext context) {
+        List<Table> tables = new ArrayList<>();
+        scanTables(instance, context, null, tables::add);
+        return tables;
+    }
+
+    @Override
+    public void scanTables(ESConnectorInstance instance, ConnectorServiceContext context,
+                           String exactName, Consumer<Table> consumer) {
+        ESIndexCatalog catalog = new ESIndexCatalog(instance.getConnection().getLowLevelClient());
+        catalog.scan(exactName, false, consumer);
+    }
+
+    @Override
+    public void scanMatchingTables(ESConnectorInstance instance, ConnectorServiceContext context,
+                                   String keyword, Consumer<Table> consumer) {
+        ESIndexCatalog catalog = new ESIndexCatalog(instance.getConnection().getLowLevelClient());
+        catalog.scan(keyword, true, consumer);
+    }
+
+    @Override
+    public List<Table> tableBatch(ESConnectorInstance instance, ConnectorServiceContext context,
+                                  String after, List<String> names) {
+        if (names == null) {
+            return null;
         }
+        return new ESIndexCatalog(instance.getConnection().getLowLevelClient()).lookup(names);
     }
 
     @Override
@@ -206,21 +209,24 @@ public final class ElasticsearchConnector extends AbstractConnector implements C
                 GetIndexRequest request = new GetIndexRequest(index);
                 GetIndexResponse indexResponse = connectorInstance.getConnection().indices().get(request, RequestOptions.DEFAULT);
                 MappingMetadata mappingMetaData = indexResponse.getMappings().get(index);
+                if (mappingMetaData == null) {
+                    throw new ElasticsearchException("索引 [" + index + "] 没有可用的字段映射");
+                }
                 List<Field> fields = new ArrayList<>();
                 // 低于7.x 版本
                 if (EasyVersion.V_7_0_0.after(connectorInstance.getVersion())) {
                     Map<String, Object> sourceMap = XContentHelper.convertToMap(mappingMetaData.source().compressedReference(), true, null).v2();
                     if (CollectionUtils.isEmpty(sourceMap)) {
-                        throw new ElasticsearchException("未获取到索引配置");
+                        throw new ElasticsearchException("索引 [" + index + "] 未获取到配置");
                     }
                     Iterator<String> iterator = sourceMap.keySet().iterator();
                     String indexType = null;
                     if (iterator.hasNext()) {
                         indexType = iterator.next();
-                        parseProperties(fields, (Map) sourceMap.get(indexType));
+                        parseProperties(index, fields, (Map) sourceMap.get(indexType));
                     }
                     if (StringUtil.isBlank(indexType)) {
-                        throw new ElasticsearchException("索引type为空");
+                        throw new ElasticsearchException("索引 [" + index + "] 缺少映射类型");
                     }
                     metaInfos.add(buildMetaInfo(table.getType(), index, fields, indexType));
                     continue;
@@ -228,7 +234,7 @@ public final class ElasticsearchConnector extends AbstractConnector implements C
 
                 // 7.x 版本以上
                 // 升级变动：https://www.elastic.co/guide/en/elasticsearch/reference/7.0/breaking-changes-7.0.html#breaking_70_mappings_changes
-                parseProperties(fields, mappingMetaData.sourceAsMap());
+                parseProperties(index, fields, mappingMetaData.sourceAsMap());
                 metaInfos.add(buildMetaInfo(table.getType(), index, fields, null));
             }
         } catch (IOException e) {
@@ -459,13 +465,13 @@ public final class ElasticsearchConnector extends AbstractConnector implements C
         return schemaResolver;
     }
 
-    private void parseProperties(List<Field> fields, Map<String, Object> sourceMap) {
+    static void parseProperties(String index, List<Field> fields, Map<String, Object> sourceMap) {
         if (CollectionUtils.isEmpty(sourceMap)) {
-            throw new ElasticsearchException("未获取到索引字段.");
+            throw new ElasticsearchException("索引 [" + index + "] 没有可用的字段映射");
         }
         Map<String, Object> properties = (Map<String, Object>) sourceMap.get(ESUtil.PROPERTIES);
         if (CollectionUtils.isEmpty(properties)) {
-            throw new ElasticsearchException("查询字段不能为空.");
+            throw new ElasticsearchException("索引 [" + index + "] 没有可用的 properties 字段");
         }
         properties.forEach((fieldName, c) -> {
             Map fieldDesc = (Map) c;
