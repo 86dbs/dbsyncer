@@ -45,8 +45,12 @@ public final class ParserConsumer implements Watcher, Cloneable {
     private String taskId;
 
     public void build(String taskId, List<TableGroup> tableGroups, int channelSize) {
+        bind(taskId, extractSourceTableNames(tableGroups), channelSize);
+    }
+
+    public void bind(String taskId, List<String> names, int channelSize) {
         this.taskId = taskId;
-        bufferActuatorRouter.bind(taskId, extractSourceTableNames(tableGroups), channelSize);
+        bufferActuatorRouter.bind(taskId, names, channelSize);
     }
 
     @Override

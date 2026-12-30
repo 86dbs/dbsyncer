@@ -69,9 +69,8 @@ public class DatabaseSyncController extends BaseController {
         requireResource(ConfigConstant.DATABASE_SYNC, id, ResourceAclActionEnum.READ.getCode());
         if ("detail".equals(page)) {
             Assert.hasText(id, "任务 ID 不能为空");
-            DatabaseSyncTaskVO task = databaseSyncService.get(id);
             model.put("taskId", id);
-            model.put("taskName", task != null ? task.getName() : id);
+            model.put("taskName", databaseSyncService.getTaskName(id));
             model.put("detailStatus", detailStatus == null ? "" : detailStatus.trim());
             model.put("detailType", detailType == null ? "" : detailType.trim());
         } else if ("edit".equals(page)) {

@@ -13,6 +13,9 @@ import org.dbsyncer.sdk.constant.ConfigConstant;
 import org.dbsyncer.sdk.enums.TableTypeEnum;
 import org.dbsyncer.sdk.model.NoticeContent;
 import org.dbsyncer.sdk.notice.MessageService;
+import org.dbsyncer.sdk.util.PrimaryKeyUtil.MissingPrimaryKeyException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.util.Assert;
 
 import javax.annotation.Resource;
@@ -24,6 +27,8 @@ import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
 public class BaseServiceImpl {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(BaseServiceImpl.class);
 
     @Resource
     private TaskMetaProfile taskMetaProfile;
@@ -134,6 +139,8 @@ public class BaseServiceImpl {
                 assertRunning(taskId);
                 int baseIndex = tableGroupProfile.getTableGroupCount(taskId);
                 List<TableGroup> batch = new ArrayList<>(end - start);
+                int skipped = 0;
+                String firstFailure = null;
                 for (int i = start; i < end; i++) {
                     try {
                         TableGroup group = create.apply(sources.get(i), targets.get(i));
@@ -141,7 +148,16 @@ public class BaseServiceImpl {
                         batch.add(group);
                     } catch (RepeatedTableGroupException ignored) {
                         // 支持中断后重新匹配。
+                    } catch (MissingPrimaryKeyException e) {
+                        // 仅自动匹配跳过无主键表，保留手动添加时的校验提示。
+                        if (skipped == 0) {
+                            firstFailure = sources.get(i) + " -> " + targets.get(i) + "，" + e.getMessage();
+                        }
+                        skipped++;
                     }
+                }
+                if (skipped > 0) {
+                    LOGGER.warn("自动匹配任务 {} 本批跳过 {} 组缺少主键的映射，首组：{}", taskId, skipped, firstFailure);
                 }
                 if (!batch.isEmpty()) {
                     tableGroupProfile.addTableGroupBatch(batch);

@@ -292,7 +292,7 @@
 
         var groupToolbar = null;
         const pagination = new PaginationManager({
-            requestUrl: '/database-sync/search',
+            requestUrl: '/database-sync/search?summaryOnly=true',
             tableBodySelector: '#database-sync-table',
             storageKey: 'database-sync-list',
             params: {groupId: (window.GroupToolbar && GroupToolbar.peekStoredGroupId('databaseSync')) || ''},
@@ -337,7 +337,7 @@
             containerSelector: '#databaseSyncGroupToolbar',
             createButtonHostSelector: '#databaseSyncGroupCreateHost',
             resourceType: 'databaseSync',
-            searchUrl: '/database-sync/search',
+            searchUrl: '/database-sync/search?summaryOnly=true',
             addPageUrl: '/database-sync/pageAdd',
             addButtonSelector: '#databaseSyncAddBtn',
             onChange: function () {

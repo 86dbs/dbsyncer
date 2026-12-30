@@ -25,6 +25,7 @@ import org.dbsyncer.sdk.enums.StorageEnum;
 import org.dbsyncer.sdk.filter.BooleanFilter;
 import org.dbsyncer.sdk.filter.Query;
 import org.dbsyncer.sdk.filter.impl.StringFilter;
+import org.dbsyncer.sdk.model.Table;
 import org.dbsyncer.sdk.storage.ExecuteRequest;
 import org.dbsyncer.sdk.storage.StorageService;
 import org.springframework.stereotype.Component;
@@ -34,8 +35,12 @@ import javax.annotation.Resource;
 import java.util.AbstractMap;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
@@ -147,7 +152,7 @@ public final class TableGroupProfileImpl implements TableGroupProfile {
             return;
         }
         // 删除表关联的meta
-        tableGroupProfile.pageScanTableGroups(taskId, ConfigConstant.PAGE_SIZE, tableGroups -> {
+        tableGroupProfile.scanSummaries(taskId, tableGroups -> {
             List<String> groupIds = tableGroups.stream().map(TableGroup::getId).collect(Collectors.toList());
             // 批量删除表meta数据
             taskDetailMetaProfile.deleteMetaByTableGroupIds(groupIds);
@@ -264,19 +269,22 @@ public final class TableGroupProfileImpl implements TableGroupProfile {
         if (StringUtil.isBlank(mappingId) || pageConsumer == null) {
             return;
         }
-        int safePageSize = pageSize > 0 ? pageSize : ConfigConstant.PAGE_SIZE;
-        int pageNum = 1;
+        int size = pageSize > 0 ? pageSize : ConfigConstant.PAGE_SIZE;
+        TableGroup after = null;
         while (true) {
-            Paging<TableGroup> paging = queryTableGroup(mappingId, null, pageNum, safePageSize);
-            if (CollectionUtils.isEmpty(paging.getData())) {
-                break;
+            List<TableGroup> page = loadTaskPage(mappingId, after, size);
+            if (page.isEmpty()) {
+                return;
             }
-            List<TableGroup> page = new ArrayList<>(paging.getData());
+            int count = page.size();
+            TableGroup last = page.get(count - 1);
+            after = new TableGroup();
+            after.setIndex(last.getIndex());
+            after.setId(last.getId());
             pageConsumer.accept(page);
-            if (page.size() < safePageSize) {
-                break;
+            if (count < size) {
+                return;
             }
-            pageNum++;
         }
     }
 
@@ -297,6 +305,193 @@ public final class TableGroupProfileImpl implements TableGroupProfile {
             }
         }
         return result;
+    }
+
+    private static final String GROUP_SELECT = "SELECT ID AS id, SORT_INDEX AS sortIndex, JSON AS json FROM dbsyncer_table_group WHERE TASK_ID=?";
+    // H2 要求 ORDER BY 与索引前缀一致，并需要独立范围条件定位深页。
+    private static final String GROUP_ORDER = " ORDER BY TASK_ID DESC, SORT_INDEX DESC, ID DESC";
+    private static final String SOURCE_ORDER = " ORDER BY TASK_ID DESC, SOURCE_TABLE DESC, SORT_INDEX DESC, ID DESC";
+    private static final String AFTER = " AND SORT_INDEX<=? AND (SORT_INDEX<? OR ID<?)";
+
+    @Override
+    public List<TableGroup> loadSourcePage(String taskId, String source, int page, int size) {
+        String sql = GROUP_SELECT + " AND SOURCE_TABLE=?" + SOURCE_ORDER;
+        return loadRuntimePage(ExecuteRequest.of(sql, taskId, source).page(page, size));
+    }
+
+    @Override
+    public List<TableGroup> loadTaskPage(String taskId, TableGroup after, int size) {
+        ExecuteRequest request = after == null ? ExecuteRequest.of(GROUP_SELECT + GROUP_ORDER, taskId)
+                : ExecuteRequest.of(GROUP_SELECT + AFTER + GROUP_ORDER,
+                        taskId, after.getIndex(), after.getIndex(), after.getId());
+        return loadRuntimePage(request.page(1, size));
+    }
+
+    @Override
+    public void compactIndexes(String taskId) {
+        List<String> ordered = new ArrayList<>();
+        scanSummaries(taskId, page -> page.forEach(group -> ordered.add(group.getId())));
+        loadSorted(taskId, ordered.toArray(new String[0]), (page, index) -> {
+            List<TableGroup> dirty = new ArrayList<>();
+            for (TableGroup group : page) {
+                if (group.getIndex() != index) {
+                    group.setIndex(index);
+                    dirty.add(group);
+                }
+                index--;
+            }
+            editTableGroupBatch(dirty);
+        });
+    }
+
+    @Override
+    public void scanSorted(String taskId, String[] ids, BiConsumer<List<TableGroup>, Integer> consumer) {
+        if (ids == null || ids.length == 0) {
+            return;
+        }
+        validateIds(taskId, ids);
+        loadSorted(taskId, ids, consumer);
+    }
+
+    private void loadSorted(String taskId, String[] ids, BiConsumer<List<TableGroup>, Integer> consumer) {
+        // 排序号会边读边写，不能按旧排序号翻页。
+        for (int start = 0; start < ids.length; start += 100) {
+            int end = Math.min(start + 100, ids.length);
+            Map<String, TableGroup> groups = new HashMap<>();
+            for (TableGroup group : loadRuntimePage(idQuery(GROUP_SELECT, taskId, ids, start, end))) {
+                groups.put(group.getId(), group);
+            }
+            List<TableGroup> page = new ArrayList<>(end - start);
+            for (int i = start; i < end; i++) {
+                TableGroup group = groups.get(ids[i]);
+                Assert.notNull(group, "映射已变化，请刷新后重试");
+                page.add(group);
+            }
+            consumer.accept(page, ids.length - start);
+        }
+    }
+
+    private void validateIds(String taskId, String[] ids) {
+        HashSet<String> seen = new HashSet<>();
+        String sql = "SELECT ID AS id FROM dbsyncer_table_group WHERE TASK_ID=?";
+        for (int start = 0; start < ids.length; start += 500) {
+            int end = Math.min(start + 500, ids.length);
+            List<Map<String, Object>> rows = storageService.queryList(idQuery(sql, taskId, ids, start, end));
+            Assert.isTrue(rows.size() == end - start, "无效或重复的表映射");
+            for (Map<String, Object> row : rows) {
+                Assert.isTrue(seen.add(String.valueOf(row.get("id"))), "重复的表映射");
+            }
+            for (int i = start; i < end; i++) {
+                Assert.isTrue(seen.contains(ids[i]), "无效的表映射");
+            }
+        }
+    }
+
+    private ExecuteRequest idQuery(String sql, String taskId, String[] ids, int start, int end) {
+        int count = end - start;
+        Object[] args = new Object[count + 1];
+        args[0] = taskId;
+        System.arraycopy(ids, start, args, 1, count);
+        return ExecuteRequest.of(sql + " AND ID IN (" + String.join(",", Collections.nCopies(count, "?")) + ")", args);
+    }
+
+    @Override
+    public void scanSummaries(String taskId, Consumer<List<TableGroup>> consumer) {
+        String sql = "SELECT ID AS id, SORT_INDEX AS sortIndex, SOURCE_TOTAL AS sourceTotal,"
+                + " SOURCE_CONNECTOR_ID AS srcId, TARGET_CONNECTOR_ID AS dstId,"
+                + " SOURCE_DATABASE AS srcDb, TARGET_DATABASE AS dstDb,"
+                + " SOURCE_SCHEMA AS srcSchema, TARGET_SCHEMA AS dstSchema,"
+                + " SOURCE_TABLE AS src, TARGET_TABLE AS dst FROM dbsyncer_table_group WHERE TASK_ID=?";
+        Map<String, Object> cursor = null;
+        while (true) {
+            List<Map<String, Object>> rows = storageService.queryList(cursorQuery(sql, taskId, cursor).page(1, 500));
+            if (rows.isEmpty()) {
+                return;
+            }
+            List<TableGroup> groups = new ArrayList<>(rows.size());
+            for (Map<String, Object> row : rows) {
+                TableGroup group = new TableGroup();
+                group.setId((String) row.get("id"));
+                group.setIndex(((Number) row.get("sortIndex")).intValue());
+                Number total = (Number) row.get("sourceTotal");
+                group.setSourceTotal(total == null ? 0 : total.longValue());
+                group.setSourceConnectorId((String) row.get("srcId"));
+                group.setTargetConnectorId((String) row.get("dstId"));
+                group.setSourceDatabase((String) row.get("srcDb"));
+                group.setTargetDatabase((String) row.get("dstDb"));
+                group.setSourceSchema((String) row.get("srcSchema"));
+                group.setTargetSchema((String) row.get("dstSchema"));
+                Table source = new Table();
+                source.setName((String) row.get("src"));
+                group.setSourceTable(source);
+                Table target = new Table();
+                target.setName((String) row.get("dst"));
+                group.setTargetTable(target);
+                groups.add(group);
+            }
+            consumer.accept(groups);
+            cursor = rows.get(rows.size() - 1);
+            if (rows.size() < 500) {
+                return;
+            }
+        }
+    }
+
+    private ExecuteRequest cursorQuery(String sql, String taskId, Map<String, Object> cursor) {
+        if (cursor == null) {
+            return ExecuteRequest.of(sql + GROUP_ORDER, taskId);
+        }
+        return ExecuteRequest.of(sql + AFTER + GROUP_ORDER,
+                taskId, cursor.get("sortIndex"), cursor.get("sortIndex"), cursor.get("id"));
+    }
+
+    @Override
+    public void scanRoutes(String taskId, int count, Consumer<Table> consumer) {
+        // 类型和自定义主表只存在 JSON 中。仅反序列化路由字段，跳过列、转换和命令。
+        Map<String, Object> cursor = null;
+        for (int remaining = count; remaining > 0;) {
+            int size = Math.min(100, remaining);
+            ExecuteRequest request = cursorQuery(GROUP_SELECT, taskId, cursor);
+            List<Map<String, Object>> rows = storageService.queryList(request.page(1, size));
+            Assert.state(rows.size() == size, "任务表映射已变化：" + taskId);
+            for (Map<String, Object> row : rows) {
+                RouteProjection route = ConfigModelUtil.parseFromRow(row, RouteProjection.class);
+                Assert.state(route != null && route.sourceTable != null, "无效的源表路由");
+                Table table = new Table();
+                table.setName(route.sourceTable.name);
+                table.setType(route.sourceTable.type);
+                if (route.sourceTable.extInfo != null) {
+                    table.setExtInfo(route.sourceTable.extInfo);
+                }
+                consumer.accept(table);
+            }
+            cursor = rows.get(size - 1);
+            remaining -= size;
+        }
+    }
+
+    public static final class RouteProjection {
+        public SourceProjection sourceTable;
+    }
+
+    public static final class SourceProjection {
+        public String name;
+        public String type;
+        public Properties extInfo;
+    }
+
+    private List<TableGroup> loadRuntimePage(ExecuteRequest request) {
+        List<Map<String, Object>> rows = storageService.queryList(request);
+        List<TableGroup> groups = new ArrayList<>(rows.size());
+        for (Map<String, Object> row : rows) {
+            TableGroup group = ConfigModelUtil.parseFromRow(row, TableGroup.class);
+            Assert.state(group != null && group.getSourceTable() != null, "无效的运行时表映射");
+            // 游标以存储列为准，兼容历史配置 JSON 中未同步的排序号。
+            group.setId((String) row.get("id"));
+            group.setIndex(((Number) row.get("sortIndex")).intValue());
+            groups.add(group);
+        }
+        return groups;
     }
 
     @Override

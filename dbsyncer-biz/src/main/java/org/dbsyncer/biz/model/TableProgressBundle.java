@@ -3,67 +3,64 @@
  */
 package org.dbsyncer.biz.model;
 
+import org.dbsyncer.sdk.enums.DatabaseSyncDetailTypeEnum;
 import org.dbsyncer.sdk.model.CommonTaskSnapshot;
+import org.dbsyncer.sdk.model.DatabaseSyncTask;
+import org.dbsyncer.sdk.util.DatabaseSyncProgressUtil;
 
-import java.util.ArrayList;
-import java.util.List;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 
-/**
- * 整库迁移列表进度汇总：表明细快照 + 各表已同步行 / 源表总行（与快照同序）。
- *
- * @author wuji
- * @version 1.0.0
- * @date 2026-09-24
- */
-public class TableProgressBundle {
+/** 整库列表只保留累计值，不保留每张表的快照。 */
+public final class TableProgressBundle {
 
-    /** 各表明细 Meta 快照（与表 ID 列表顺序对齐，可含 null） */
-    private final List<CommonTaskSnapshot> snapshots = new ArrayList<>();
+    private final DatabaseSyncTask task;
+    private final int tableCount;
+    private int samples;
+    private int completed;
+    private int schemaDone;
+    private long syncedRows;
+    private long sourceTotal;
+    private BigDecimal dataSum = BigDecimal.ZERO;
 
-    /** 各表已同步行（success+fail，与 snapshots 同序） */
-    private final List<Long> syncedRowsPerTable = new ArrayList<>();
-
-    /** 各表源端总行（无缓存为 0，与 snapshots 同序） */
-    private final List<Long> sourceTotalPerTable = new ArrayList<>();
-
-    public List<CommonTaskSnapshot> getSnapshots() {
-        return snapshots;
+    public TableProgressBundle(DatabaseSyncTask task, int tableCount) {
+        this.task = task;
+        this.tableCount = tableCount;
     }
 
-    public List<Long> getSyncedRowsPerTable() {
-        return syncedRowsPerTable;
+    public void addTable(CommonTaskSnapshot snapshot, long synced, long total) {
+        syncedRows += Math.max(0L, synced);
+        sourceTotal += Math.max(0L, total);
+        if (DatabaseSyncProgressUtil.isTableFullyDone(task, snapshot)) {
+            completed++;
+        }
+        if (snapshot != null && DatabaseSyncDetailTypeEnum.isSchemaPhaseDone(snapshot.getStep(), snapshot.getStatus())) {
+            schemaDone++;
+        }
+        if (samples++ < tableCount && task.isEnableCopyData()) {
+            dataSum = dataSum.add(DatabaseSyncProgressUtil.singleTableDataRatio(snapshot, synced, total));
+        }
     }
 
-    public List<Long> getSourceTotalPerTable() {
-        return sourceTotalPerTable;
+    public BigDecimal progress(boolean done) {
+        BigDecimal data = tableCount <= 0 ? BigDecimal.ZERO
+                : dataSum.divide(BigDecimal.valueOf(tableCount), 6, RoundingMode.HALF_UP);
+        return DatabaseSyncProgressUtil.calculateProgressPercent(task, tableCount, done, schemaDone, data);
     }
 
-    /**
-     * 追加一张表的进度样本（三列表须同序追加）。
-     */
-    public void addTable(CommonTaskSnapshot snapshot, long syncedRows, long sourceTotal) {
-        snapshots.add(snapshot);
-        syncedRowsPerTable.add(Math.max(0L, syncedRows));
-        sourceTotalPerTable.add(Math.max(0L, sourceTotal));
+    public int completed(boolean done) {
+        return done ? tableCount : Math.min(tableCount, completed);
+    }
+
+    public int getSchemaDone() {
+        return schemaDone;
     }
 
     public long sumSyncedRows() {
-        long sum = 0L;
-        for (Long rows : syncedRowsPerTable) {
-            if (rows != null && rows > 0) {
-                sum += rows;
-            }
-        }
-        return sum;
+        return syncedRows;
     }
 
     public long sumSourceTotal() {
-        long sum = 0L;
-        for (Long rows : sourceTotalPerTable) {
-            if (rows != null && rows > 0) {
-                sum += rows;
-            }
-        }
-        return sum;
+        return sourceTotal;
     }
 }

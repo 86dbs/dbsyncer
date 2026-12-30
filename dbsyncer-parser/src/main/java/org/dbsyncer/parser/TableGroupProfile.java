@@ -5,10 +5,12 @@ package org.dbsyncer.parser;
 
 import org.dbsyncer.common.model.Paging;
 import org.dbsyncer.parser.model.TableGroup;
+import org.dbsyncer.sdk.model.Table;
 import org.dbsyncer.sdk.storage.ExecuteRequest;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /**
@@ -57,6 +59,37 @@ public interface TableGroupProfile {
     void removeTableGroupsByTaskId(String taskId);
 
     TableGroup getTableGroup(String tableGroupId);
+
+    /** 运行时按源表精确加载，顺序与任务扫描一致。 */
+    List<TableGroup> loadSourcePage(String taskId, String source, int page, int size);
+
+    /** 按排序号和 ID 倒序扫描，避免对每一页重复计数。 */
+    List<TableGroup> loadTaskPage(String taskId, TableGroup after, int size);
+
+    /** 删除映射后按原顺序压缩排序号。 */
+    void compactIndexes(String taskId);
+
+    /** 校验所有 ID 后，按请求顺序逐批返回映射及该批起始排序号。 */
+    void scanSorted(String taskId, String[] ids, BiConsumer<List<TableGroup>, Integer> consumer);
+
+    /** 只读取整库任务展示与进度统计需要的拆分列。 */
+    void scanSummaries(String taskId, Consumer<List<TableGroup>> consumer);
+
+    void scanRoutes(String taskId, int count, Consumer<Table> consumer);
+
+    default void scanTask(String taskId, int count, Consumer<TableGroup> consumer) {
+        TableGroup after = null;
+        for (int remaining = count; remaining > 0;) {
+            int size = Math.min(100, remaining);
+            List<TableGroup> page = loadTaskPage(taskId, after, size);
+            if (page.size() != size) {
+                throw new IllegalStateException("任务表映射已变化：" + taskId);
+            }
+            page.forEach(consumer);
+            after = page.get(size - 1);
+            remaining -= size;
+        }
+    }
 
     /**
      * 按 taskId 分页查询表映射，固定按 sortIndex 降序。

@@ -12,7 +12,6 @@ import org.dbsyncer.biz.ResourceAclService;
 import org.dbsyncer.biz.TableGroupService;
 import org.dbsyncer.biz.UserConfigService;
 import org.dbsyncer.biz.ValidateSyncService;
-import org.dbsyncer.biz.checker.impl.mapping.MappingChecker;
 import org.dbsyncer.biz.checker.impl.tablegroup.ValidateSyncTableGroupChecker;
 import org.dbsyncer.biz.enums.ResourceAclActionEnum;
 import org.dbsyncer.biz.task.ValidateSyncMatchTableTask;
@@ -82,6 +81,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -122,9 +122,6 @@ public final class ValidateSyncServiceImpl extends BaseServiceImpl implements Va
 
     @Resource
     private PreloadTemplate preloadTemplate;
-
-    @Resource
-    private MappingChecker mappingChecker;
 
     @Resource
     private ValidateSyncTableGroupChecker validateSyncTableGroupChecker;
@@ -183,7 +180,8 @@ public final class ValidateSyncServiceImpl extends BaseServiceImpl implements Va
             task.setBatchNum(mapping.getBatchNum());
             task.setThreadNum(mapping.getThreadNum());
             // 复制表组列表
-            tableGroupProfile.pageScanTableGroups(mappingId, ConfigConstant.PAGE_SIZE, tableGroupAll -> {
+            tableGroupProfile.pageScanTableGroups(mappingId, ManualBatch.SIZE, tableGroupAll -> {
+                List<TableGroup> copies = new ArrayList<>(tableGroupAll.size());
                 if (CollectionUtils.isEmpty(tableGroupAll)) {
                     return;
                 }
@@ -194,8 +192,9 @@ public final class ValidateSyncServiceImpl extends BaseServiceImpl implements Va
                     TableGroup newTable = deepCopy(tableGroup);
                     newTable.setId(String.valueOf(snowflakeIdWorker.nextId()));
                     newTable.setTaskId(task.getId());
-                    tableGroupProfile.addTableGroup(newTable);
+                    copies.add(newTable);
                 }
+                tableGroupProfile.addTableGroupBatch(copies);
             });
             // 合并任务公共字段
             mergeTaskColumn(task);
@@ -362,32 +361,24 @@ public final class ValidateSyncServiceImpl extends BaseServiceImpl implements Va
         }
         assertRunning(task.getId());
         checkTask(task, params);
-        taskMetaProfile.removeMeta(task.getId());
         String sortedIds = params.get("sortedTableGroupIds");
         if (StringUtil.isNotBlank(sortedIds)) {
-            List<TableGroup> groupAll = new ArrayList<>();
-            tableGroupProfile.pageScanTableGroups(task.getId(), ConfigConstant.PAGE_SIZE, groupAll::addAll);
-            if (!CollectionUtils.isEmpty(groupAll)) {
-                mappingChecker.sortTableGroup(groupAll, params);
-                for (TableGroup g : groupAll) {
-                    validateSyncTableGroupChecker.mergeConfig(task, g);
-                    tableGroupProfile.editTableGroup(g);
+            String[] ids = StringUtil.split(sortedIds, StringUtil.VERTICAL_LINE);
+            tableGroupProfile.scanSorted(task.getId(), ids, (page, index) -> {
+                for (int i = 0; i < page.size(); i++) {
+                    TableGroup group = page.get(i);
+                    group.setIndex(index - i);
+                    validateSyncTableGroupChecker.mergeConfig(task, group);
                 }
-            }
+                tableGroupProfile.editTableGroupBatch(page);
+            });
         } else {
-            tableGroupProfile.pageScanTableGroups(task.getId(), ConfigConstant.PAGE_SIZE, page -> {
-                if (CollectionUtils.isEmpty(page)) {
-                    return;
-                }
-                for (TableGroup g : page) {
-                    if (g == null) {
-                        continue;
-                    }
-                    validateSyncTableGroupChecker.mergeConfig(task, g);
-                    tableGroupProfile.editTableGroup(g);
-                }
+            tableGroupProfile.pageScanTableGroups(task.getId(), ManualBatch.SIZE, page -> {
+                page.forEach(group -> validateSyncTableGroupChecker.mergeConfig(task, group));
+                tableGroupProfile.editTableGroupBatch(page);
             });
         }
+        taskMetaProfile.removeMeta(task.getId());
         String id = validateSyncProfile.update(task);
         // 表级 Meta 归零；明细分表由 sync 一次性 TRUNCATE 并重建骨架（勿再 clearRunData，否则会 TRUNCATE 两次）
         taskProfile.resetTableDetailMetas(id);
@@ -407,11 +398,12 @@ public final class ValidateSyncServiceImpl extends BaseServiceImpl implements Va
         newTask.setUpdateTime(System.currentTimeMillis());
         String newId = validateSyncProfile.add(newTask);
         // 深拷贝 table_group（关联已下沉到该表）
-        tableGroupProfile.pageScanTableGroups(id, ConfigConstant.PAGE_SIZE, sourceGroups -> {
+        tableGroupProfile.pageScanTableGroups(id, 100, sourceGroups -> {
             if (CollectionUtils.isEmpty(sourceGroups)) {
                 return;
             }
             long now = System.currentTimeMillis();
+            List<TableGroup> copies = new ArrayList<>(sourceGroups.size());
             for (TableGroup source : sourceGroups) {
                 if (source == null) {
                     continue;
@@ -424,8 +416,9 @@ public final class ValidateSyncServiceImpl extends BaseServiceImpl implements Va
                 copy.setTaskId(newId);
                 copy.setCreateTime(now);
                 copy.setUpdateTime(now);
-                tableGroupProfile.addTableGroup(copy);
+                copies.add(copy);
             }
+            tableGroupProfile.addTableGroupBatch(copies);
         });
         preloadTemplate.reConnect(newTask);
         validateSyncProfile.syncTaskTableMetaDetails(newId);
@@ -685,32 +678,12 @@ public final class ValidateSyncServiceImpl extends BaseServiceImpl implements Va
         // 合并任务公共字段
         mergeTaskColumn(task);
         // 重置排序
-        resetTableGroupAllIndex(taskId);
+        synchronized (LOCK) {
+            tableGroupProfile.compactIndexes(taskId);
+        }
         // 对齐删除已无表映射的明细
         validateSyncProfile.syncTaskTableMetaDetails(taskId);
         return taskId;
-    }
-
-    private void resetTableGroupAllIndex(String taskId) {
-        synchronized (LOCK) {
-            List<String> orderedIds = new ArrayList<>();
-            tableGroupProfile.pageScanTableGroups(taskId, ConfigConstant.PAGE_SIZE, page -> {
-                for (TableGroup g : page) {
-                    if (g != null && StringUtil.isNotBlank(g.getId())) {
-                        orderedIds.add(g.getId());
-                    }
-                }
-            });
-            int i = orderedIds.size();
-            for (String groupId : orderedIds) {
-                TableGroup g = tableGroupProfile.getTableGroup(groupId);
-                if (g == null) {
-                    continue;
-                }
-                g.setIndex(i--);
-                tableGroupProfile.editTableGroup(g);
-            }
-        }
     }
 
     private ValidateSyncTaskVO convertTask2Vo(ConfigModel task) {
@@ -754,9 +727,9 @@ public final class ValidateSyncServiceImpl extends BaseServiceImpl implements Va
         int tableCount = tableGroupProfile.getTableGroupCount(task.getId());
         vo.setTotalTableCount(tableCount);
         boolean roundDone = taskMeta != null && CommonTaskStatusEnum.isDone(taskMeta.getState());
-        List<CommonTaskSnapshot> tableSnapshots = collectValidateTableSnapshots(task.getId());
-        vo.setCompletedTableCount(countCompletedTables(roundDone, tableCount, tableSnapshots));
-        vo.setProgress(calculateProgressPercent(roundDone, tableCount, tableSnapshots));
+        int completed = roundDone ? tableCount : countCompletedTables(task.getId(), tableCount);
+        vo.setCompletedTableCount(completed);
+        vo.setProgress(calculateProgressPercent(roundDone, tableCount, completed));
         if (taskMeta != null) {
             vo.setMetaState(taskMeta.getState());
             vo.setStartTime(taskMeta.getStartTime() > 0 ? taskMeta.getStartTime() : null);
@@ -839,51 +812,32 @@ public final class ValidateSyncServiceImpl extends BaseServiceImpl implements Va
         task.setSourceColumn(holder[0]);
     }
 
-    private List<CommonTaskSnapshot> collectValidateTableSnapshots(String taskId) {
-        List<CommonTaskSnapshot> snapshots = new ArrayList<>();
-        tableGroupProfile.pageScanTableGroups(taskId, ConfigConstant.PAGE_SIZE, groups -> {
+    private int countCompletedTables(String taskId, int totalSize) {
+        AtomicInteger completed = new AtomicInteger();
+        tableGroupProfile.scanSummaries(taskId, groups -> {
             List<String> ids = groups.stream().map(TableGroup::getId).collect(Collectors.toList());
             Map<String, Meta> metaMap = taskMetaProfile.getDetailMetaMap(ids);
             for (String groupId : ids) {
-                if (StringUtil.isBlank(groupId)) {
-                    snapshots.add(null);
-                    continue;
-                }
                 Meta meta = metaMap.get(groupId);
-                snapshots.add(meta == null ? null : TaskSnapshotUtil.readTableSnapshot(meta.getSnapshot()));
+                CommonTaskSnapshot snapshot = meta == null ? null : TaskSnapshotUtil.readTableSnapshot(meta.getSnapshot());
+                if (snapshot != null && CommonTaskStatusEnum.isDone(snapshot.getStatus())) {
+                    completed.incrementAndGet();
+                }
             }
-
         });
-        return snapshots;
-    }
-
-    /**
-     * 已完成表数：明细 Meta 快照中 status=已完成 的个数。
-     */
-    private int countCompletedTables(boolean roundDone, int totalSize, List<CommonTaskSnapshot> tableSnapshots) {
-        if (roundDone) {
-            return totalSize;
-        }
-        if (CollectionUtils.isEmpty(tableSnapshots) || totalSize <= 0) {
-            return 0;
-        }
-        long doneCount = tableSnapshots.stream()
-                .filter(snapshot -> snapshot != null && CommonTaskStatusEnum.isDone(snapshot.getStatus()))
-                .count();
-        return (int) Math.min(doneCount, totalSize);
+        return Math.min(totalSize, completed.get());
     }
 
     /**
      * 进度百分比：completed / 表总数 * 100。
      */
-    private BigDecimal calculateProgressPercent(boolean roundDone, int totalSize, List<CommonTaskSnapshot> tableSnapshots) {
+    private BigDecimal calculateProgressPercent(boolean roundDone, int totalSize, int completed) {
         if (roundDone) {
             return new BigDecimal("100.00");
         }
         if (totalSize <= 0) {
             return BigDecimal.ZERO;
         }
-        int completed = countCompletedTables(false, totalSize, tableSnapshots);
         return BigDecimal.valueOf(completed)
                 .multiply(BigDecimal.valueOf(100))
                 .divide(BigDecimal.valueOf(totalSize), 2, RoundingMode.HALF_UP);

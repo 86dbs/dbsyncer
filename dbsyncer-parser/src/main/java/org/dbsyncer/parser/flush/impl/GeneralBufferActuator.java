@@ -56,11 +56,11 @@ import org.springframework.util.Assert;
 import javax.annotation.PostConstruct;
 import javax.annotation.Resource;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executor;
-import java.util.stream.Collectors;
 
 /**
  * 通用执行器（单线程消费，多线程批量写，按序执行）
@@ -170,11 +170,14 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
 
         switch (response.getTypeEnum()) {
             case DDL:
-                tableGroupContext.update(mapping, pickers.stream().map(picker -> {
+                for (TableGroupPicker picker : pickers) {
                     TableGroup tableGroup = tableGroupProfile.getTableGroup(picker.getTableGroup().getId());
                     parseDDl(response, mapping, tableGroup);
-                    return tableGroup;
-                }).collect(Collectors.toList()));
+                    tableGroupContext.update(mapping, Collections.singletonList(tableGroup));
+                }
+                if (!pickers.isEmpty() && shouldPublishOffsetRefresh()) {
+                    publishOffsetRefresh(response.getChangedOffset());
+                }
                 break;
             case SCAN:
                 pickers.forEach(picker -> distributeTableGroup(response, mapping, picker, picker.getSourceFields(), false));
@@ -318,13 +321,8 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
 
             // 6.持久化存储 & 更新缓存配置
             tableGroupProfile.editTableGroup(tableGroup);
-
-            // 7.发布更新事件
-            if (shouldPublishOffsetRefresh()) {
-                publishOffsetRefresh(response.getChangedOffset());
-            }
         } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+            throw new IllegalStateException("更新 DDL 映射失败：" + tableGroup.getId(), e);
         }
     }
 

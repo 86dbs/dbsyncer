@@ -44,6 +44,13 @@ public final class DatabaseSyncProgressUtil {
                                                       List<CommonTaskSnapshot> tableSnapshots,
                                                       List<Long> syncedRowsPerTable,
                                                       List<Long> sourceTotalPerTable) {
+        return calculateProgressPercent(task, tableGroupSize, roundDone, countSchemaDoneTables(tableSnapshots),
+                tableWeightedDataRatio(tableSnapshots, syncedRowsPerTable, sourceTotalPerTable, tableGroupSize));
+    }
+
+    /** 供分页汇总调用，数据进度为每表完成比例之和除以表总数。 */
+    public static BigDecimal calculateProgressPercent(DatabaseSyncTask task, int tableGroupSize, boolean roundDone,
+                                                      int schemaDone, BigDecimal dataPart) {
         if (task == null) {
             return null;
         }
@@ -56,14 +63,13 @@ public final class DatabaseSyncProgressUtil {
             return null;
         }
         if (schema && !data) {
-            return ratioPercent(countSchemaDoneTables(tableSnapshots), tableGroupSize);
+            return ratioPercent(schemaDone, tableGroupSize);
         }
-        BigDecimal dataPart = tableWeightedDataRatio(tableSnapshots, syncedRowsPerTable, sourceTotalPerTable, tableGroupSize);
         if (!schema) {
             return dataPart.multiply(HUNDRED).setScale(2, RoundingMode.HALF_UP);
         }
         // 都同步：结构阶段满 100 后再进入数据阶段（数据进度重新从 0 计）
-        BigDecimal schemaPart = ratio(countSchemaDoneTables(tableSnapshots), tableGroupSize);
+        BigDecimal schemaPart = ratio(schemaDone, tableGroupSize);
         if (schemaPart.compareTo(ONE) < 0) {
             return schemaPart.multiply(HUNDRED).setScale(2, RoundingMode.HALF_UP);
         }
@@ -122,7 +128,7 @@ public final class DatabaseSyncProgressUtil {
         return sum.divide(BigDecimal.valueOf(tableGroupSize), 6, RoundingMode.HALF_UP);
     }
 
-    private static BigDecimal singleTableDataRatio(CommonTaskSnapshot snapshot, Long syncedRows, Long sourceTotal) {
+    public static BigDecimal singleTableDataRatio(CommonTaskSnapshot snapshot, Long syncedRows, Long sourceTotal) {
         if (snapshot != null
                 && DatabaseSyncDetailTypeEnum.isDataPhaseDone(snapshot.getStep(), snapshot.getStatus())) {
             return ONE;
@@ -176,7 +182,7 @@ public final class DatabaseSyncProgressUtil {
         return count;
     }
 
-    private static boolean isTableFullyDone(DatabaseSyncTask task, CommonTaskSnapshot tableSnapshot) {
+    public static boolean isTableFullyDone(DatabaseSyncTask task, CommonTaskSnapshot tableSnapshot) {
         if (tableSnapshot == null) {
             return false;
         }

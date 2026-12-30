@@ -10,6 +10,11 @@
     <artifactId>dbsyncer-parser</artifactId>
 
     <dependencies>
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+        </dependency>
+
         <!-- Plugin 插件服务 -->
         <dependency>
             <groupId>org.ghi</groupId>

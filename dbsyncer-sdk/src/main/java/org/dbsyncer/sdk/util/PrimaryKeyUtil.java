@@ -22,6 +22,16 @@ import java.util.stream.Collectors;
 
 public abstract class PrimaryKeyUtil {
 
+    /** 区分缺少主键和连接、元数据读取等其他异常。 */
+    public static final class MissingPrimaryKeyException extends SdkException {
+
+        private static final long serialVersionUID = 1L;
+
+        private MissingPrimaryKeyException(String tableName) {
+            super(String.format("表 %s 缺少主键.", tableName));
+        }
+    }
+
     /**
      * 返回主键名称
      *
@@ -38,7 +48,7 @@ public abstract class PrimaryKeyUtil {
 
         // 如果存在表字段映射关系，没有配置主键则抛出异常提示
         if (!CollectionUtils.isEmpty(table.getColumn()) && CollectionUtils.isEmpty(primaryKeys)) {
-            throw new SdkException(String.format("表 %s 缺少主键.", table.getName()));
+            throw new MissingPrimaryKeyException(table.getName());
         }
         return primaryKeys;
     }

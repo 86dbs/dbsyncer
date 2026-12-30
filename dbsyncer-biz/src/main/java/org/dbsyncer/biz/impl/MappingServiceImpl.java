@@ -197,10 +197,11 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
         preloadTemplate.reConnect(newMapping);
 
         // 复制映射表关系
-        tableGroupProfile.pageScanTableGroups(mapping.getId(), ConfigConstant.PAGE_SIZE, groupList -> {
+        tableGroupProfile.pageScanTableGroups(mapping.getId(), 100, groupList -> {
             if (CollectionUtils.isEmpty(groupList)) {
                 return;
             }
+            List<TableGroup> copies = new ArrayList<>(groupList.size());
             for (TableGroup tableGroup : groupList) {
                 if (tableGroup == null) {
                     continue;
@@ -209,8 +210,9 @@ public class MappingServiceImpl extends BaseServiceImpl implements MappingServic
                 TableGroup newTableGroup = JsonUtil.jsonToObj(tableGroupJson, TableGroup.class);
                 newTableGroup.setId(String.valueOf(snowflakeIdWorker.nextId()));
                 newTableGroup.setTaskId(newMapping.getId());
-                tableGroupProfile.addTableGroup(newTableGroup);
+                copies.add(newTableGroup);
             }
+            tableGroupProfile.addTableGroupBatch(copies);
         });
         resourceAclService.grantOwner(username, ConfigConstant.MAPPING, newMapping.getId());
         return newMapping.getId();

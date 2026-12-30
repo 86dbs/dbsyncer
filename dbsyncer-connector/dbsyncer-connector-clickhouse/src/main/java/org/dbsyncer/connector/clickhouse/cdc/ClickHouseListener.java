@@ -59,7 +59,8 @@ public final class ClickHouseListener extends AbstractDatabaseListener {
         }
         Database database = (Database) connectorService;
         DatabaseConnectorInstance instance = getConnectorInstance();
-        for (Table table : sourceTable) {
+        for (int i = 0; running && i < sourceTable.size(); i++) {
+            Table table = sourceTable.get(i);
             if (!CollectionUtils.isEmpty(filterTable) && !filterTable.contains(table.getName())) {
                 continue;
             }

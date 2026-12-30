@@ -12,7 +12,6 @@ import org.dbsyncer.parser.TaskMetaProfile;
 import org.dbsyncer.parser.enums.ParserEnum;
 import org.dbsyncer.parser.model.Meta;
 import org.dbsyncer.parser.model.TableGroup;
-import org.dbsyncer.sdk.constant.ConfigConstant;
 import org.dbsyncer.sdk.model.CommonTaskSnapshot;
 import org.dbsyncer.sdk.util.TaskSnapshotUtil;
 
@@ -130,7 +129,7 @@ public abstract class FullTableProgressUtil {
         if (taskMetaProfile == null || tableGroupProfile == null || StringUtil.isBlank(taskId)) {
             return;
         }
-        tableGroupProfile.pageScanTableGroups(taskId, ConfigConstant.PAGE_SIZE, page ->
+        tableGroupProfile.scanSummaries(taskId, page ->
                 clearAll(taskMetaProfile, toTableGroupIds(page)));
     }
 
@@ -208,7 +207,7 @@ public abstract class FullTableProgressUtil {
             return false;
         }
         AtomicBoolean incomplete = new AtomicBoolean(false);
-        tableGroupProfile.pageScanTableGroups(taskId, ConfigConstant.PAGE_SIZE, page -> {
+        tableGroupProfile.scanSummaries(taskId, page -> {
             if (incomplete.get()) {
                 return;
             }

@@ -197,7 +197,9 @@ public class TableGroupServiceImpl extends BaseServiceImpl implements TableGroup
         submitTableGroupCountTask(mapping, Collections.emptyList());
 
         // 重置排序
-        resetTableGroupAllIndex(mappingId);
+        synchronized (LOCK) {
+            tableGroupProfile.compactIndexes(mappingId);
+        }
         return mappingId;
     }
 
@@ -274,28 +276,6 @@ public class TableGroupServiceImpl extends BaseServiceImpl implements TableGroup
             return group.getSourceTable().getCount();
         }
         return 0L;
-    }
-
-    private void resetTableGroupAllIndex(String mappingId) {
-        synchronized (LOCK) {
-            List<String> orderedIds = new ArrayList<>();
-            tableGroupProfile.pageScanTableGroups(mappingId, ConfigConstant.PAGE_SIZE, page -> {
-                for (TableGroup g : page) {
-                    if (g != null && StringUtil.isNotBlank(g.getId())) {
-                        orderedIds.add(g.getId());
-                    }
-                }
-            });
-            int i = orderedIds.size();
-            for (String id : orderedIds) {
-                TableGroup g = tableGroupProfile.getTableGroup(id);
-                if (g == null) {
-                    continue;
-                }
-                g.setIndex(i--);
-                tableGroupProfile.editTableGroup(g);
-            }
-        }
     }
 
     private void mergeMappingColumn(Mapping mapping) {

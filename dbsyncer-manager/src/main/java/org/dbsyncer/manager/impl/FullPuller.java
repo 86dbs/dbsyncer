@@ -3,7 +3,6 @@
  */
 package org.dbsyncer.manager.impl;
 
-import org.dbsyncer.common.model.Paging;
 import org.dbsyncer.common.util.BatchTaskUtil;
 import org.dbsyncer.common.util.CollectionUtils;
 import org.dbsyncer.common.util.StringUtil;
@@ -21,7 +20,6 @@ import org.dbsyncer.parser.model.Meta;
 import org.dbsyncer.parser.model.TableGroup;
 import org.dbsyncer.parser.util.FullTableProgressUtil;
 import org.dbsyncer.parser.util.MetaLockUtil;
-import org.dbsyncer.sdk.constant.ConfigConstant;
 import org.dbsyncer.sdk.model.CommonTaskSnapshot;
 import org.dbsyncer.sdk.model.Task;
 import org.dbsyncer.sdk.util.PrimaryKeyUtil;
@@ -33,7 +31,6 @@ import org.springframework.util.Assert;
 
 import javax.annotation.Resource;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -139,14 +136,14 @@ public final class FullPuller extends AbstractPuller implements ApplicationListe
     private boolean doTask(Task task, Mapping mapping) {
         flush(task);
 
-        int pageSize = ConfigConstant.PAGE_SIZE;
-        int pageNum = 1;
+        int pageSize = 100;
+        TableGroup after = null;
         while (task.isRunning()) {
-            Paging<TableGroup> paging = tableGroupProfile.queryTableGroup(mapping.getId(), null, pageNum, pageSize);
-            if (paging == null || CollectionUtils.isEmpty(paging.getData())) {
+            List<TableGroup> page = tableGroupProfile.loadTaskPage(mapping.getId(), after, pageSize);
+            if (CollectionUtils.isEmpty(page)) {
                 break;
             }
-            List<TableGroup> page = new ArrayList<>(paging.getData());
+            after = page.get(page.size() - 1);
             int threadNum = Math.max(1, mapping.getThreadNum());
             BatchTaskUtil.executeBySlice(page, page.size(), threadNum, (slice, executor) ->
                     BatchTaskUtil.executeWithAwait(slice, executor, tableGroup ->
@@ -155,7 +152,6 @@ public final class FullPuller extends AbstractPuller implements ApplicationListe
             if (!task.isRunning() || page.size() < pageSize) {
                 break;
             }
-            pageNum++;
         }
         task.setTableGroupIndex(ParserEnum.TABLE_GROUP_INDEX.getDefaultValue());
         task.setPageIndex(ParserEnum.PAGE_INDEX.getDefaultValue());

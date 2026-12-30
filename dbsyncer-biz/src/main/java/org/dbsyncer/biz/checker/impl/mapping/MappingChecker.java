@@ -35,7 +35,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.stream.Collectors;
 
 /**
  * @author AE86
@@ -73,7 +72,7 @@ public class MappingChecker extends AbstractChecker {
 
     @Override
     public Mapping checkAddConfigModel(Map<String, String> params) {
-        logger.info("params:{}", params);
+        logger.debug("处理同步任务配置，任务 ID={}", params.get(ConfigConstant.CONFIG_MODEL_ID));
         String name = params.get(ConfigConstant.CONFIG_MODEL_NAME);
         Assert.hasText(name, "驱动名称不能为空");
 
@@ -97,7 +96,7 @@ public class MappingChecker extends AbstractChecker {
 
     @Override
     public Mapping checkEditConfigModel(Map<String, String> params) {
-        logger.info("params:{}", params);
+        logger.debug("处理同步任务配置，任务 ID={}", params.get(ConfigConstant.CONFIG_MODEL_ID));
         Assert.notEmpty(params, "MappingChecker check params is null.");
         String id = params.get(ConfigConstant.CONFIG_MODEL_ID);
         Mapping mapping = mappingProfile.get(id);
@@ -224,68 +223,28 @@ public class MappingChecker extends AbstractChecker {
     private void batchMergeConfig(Mapping mapping, Map<String, String> params) {
         String sortedIds = params == null ? null : params.get("sortedTableGroupIds");
         if (StringUtil.isNotBlank(sortedIds)) {
-            // 手动排序需要全集才能重排 index
-            List<TableGroup> groupAll = new ArrayList<>();
-            tableGroupProfile.pageScanTableGroups(mapping.getId(), ConfigConstant.PAGE_SIZE, groupAll::addAll);
-            if (CollectionUtils.isEmpty(groupAll)) {
-                return;
-            }
-            Map<String, Integer> indexBefore = snapshotIndexes(groupAll);
-            Map<String, Map<String, String>> commandBefore = snapshotCommands(groupAll);
-            sortTableGroup(groupAll, params);
-            List<TableGroup> dirty = new ArrayList<>();
-            for (TableGroup g : groupAll) {
-                if (g == null) {
-                    continue;
-                }
-                tableGroupChecker.mergeConfig(mapping, g);
-                Integer oldIndex = indexBefore.get(g.getId());
-                boolean indexChanged = oldIndex == null || oldIndex != g.getIndex();
-                if (indexChanged || !commandEquals(commandBefore.get(g.getId()), g.getCommand())) {
-                    dirty.add(g);
-                }
-            }
-            tableGroupProfile.editTableGroupBatch(dirty);
-            return;
+            String[] ids = StringUtil.split(sortedIds, StringUtil.VERTICAL_LINE);
+            tableGroupProfile.scanSorted(mapping.getId(), ids, (page, index) -> mergePage(mapping, page, index));
+        } else {
+            tableGroupProfile.pageScanTableGroups(mapping.getId(), 100, page -> mergePage(mapping, page, null));
         }
-        // 无排序：按页合并，避免整表进内存；command 未变则跳过 UPDATE；有变更则按页批量写回
-        tableGroupProfile.pageScanTableGroups(mapping.getId(), ConfigConstant.PAGE_SIZE, page -> {
-            if (CollectionUtils.isEmpty(page)) {
-                return;
-            }
-            List<TableGroup> dirty = new ArrayList<>(page.size());
-            for (TableGroup g : page) {
-                if (g == null) {
-                    continue;
-                }
-                Map<String, String> before = copyCommand(g.getCommand());
-                tableGroupChecker.mergeConfig(mapping, g);
-                if (!commandEquals(before, g.getCommand())) {
-                    dirty.add(g);
-                }
-            }
-            tableGroupProfile.editTableGroupBatch(dirty);
-        });
     }
 
-    private Map<String, Integer> snapshotIndexes(List<TableGroup> groups) {
-        Map<String, Integer> map = new HashMap<>(groups.size());
-        for (TableGroup g : groups) {
-            if (g != null && StringUtil.isNotBlank(g.getId())) {
-                map.put(g.getId(), g.getIndex());
+    private void mergePage(Mapping mapping, List<TableGroup> page, Integer startIndex) {
+        List<TableGroup> dirty = new ArrayList<>(page.size());
+        for (int i = 0; i < page.size(); i++) {
+            TableGroup group = page.get(i);
+            int oldIndex = group.getIndex();
+            Map<String, String> before = copyCommand(group.getCommand());
+            if (startIndex != null) {
+                group.setIndex(startIndex - i);
+            }
+            tableGroupChecker.mergeConfig(mapping, group);
+            if (oldIndex != group.getIndex() || !commandEquals(before, group.getCommand())) {
+                dirty.add(group);
             }
         }
-        return map;
-    }
-
-    private Map<String, Map<String, String>> snapshotCommands(List<TableGroup> groups) {
-        Map<String, Map<String, String>> map = new HashMap<>(groups.size());
-        for (TableGroup g : groups) {
-            if (g != null && StringUtil.isNotBlank(g.getId())) {
-                map.put(g.getId(), copyCommand(g.getCommand()));
-            }
-        }
-        return map;
+        tableGroupProfile.editTableGroupBatch(dirty);
     }
 
     private Map<String, String> copyCommand(Map<String, String> command) {
@@ -308,23 +267,5 @@ public class MappingChecker extends AbstractChecker {
             return false;
         }
         return before.equals(after);
-    }
-
-    public void sortTableGroup(List<TableGroup> groupAll, Map<String, String> params) {
-        // 手动排序
-        String[] sortedTableGroupIds = StringUtil.split(params.get("sortedTableGroupIds"), StringUtil.VERTICAL_LINE);
-        if (null != sortedTableGroupIds && sortedTableGroupIds.length > 0) {
-            Map<String, TableGroup> tableGroupMap = groupAll.stream().collect(Collectors.toMap(TableGroup::getId, f -> f, (k1, k2) -> k1));
-            groupAll.clear();
-            int size = sortedTableGroupIds.length;
-            int i = size;
-            while (i > 0) {
-                TableGroup g = tableGroupMap.get(sortedTableGroupIds[size - i]);
-                Assert.notNull(g, "Invalid sorted tableGroup.");
-                g.setIndex(i);
-                groupAll.add(g);
-                i--;
-            }
-        }
     }
 }
