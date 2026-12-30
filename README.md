@@ -63,9 +63,9 @@ https://dbsyncer.cn
 
 ## 📦安装配置
 
--
+*
 dbsyncer-x.x.x.zip [社区版安装教程](https://gitee.com/ghi/dbsyncer/wikis/%E6%93%8D%E4%BD%9C%E6%89%8B%E5%86%8C/%E7%A4%BE%E5%8C%BA%E7%89%88%E5%AE%89%E8%A3%85)
--
+*
 dbsyncer-enterprise-x.x.x.zip [专业版安装教程](https://gitee.com/ghi/dbsyncer/wikis/%E6%93%8D%E4%BD%9C%E6%89%8B%E5%86%8C/%E4%B8%93%E4%B8%9A%E7%89%88%E5%AE%89%E8%A3%85)
 
 #### 方式一 下载安装包
@@ -83,10 +83,10 @@ dbsyncer-enterprise-x.x.x.zip [专业版安装教程](https://gitee.com/ghi/dbsy
 ```shell
 # 社区版
 docker pull images.dbsyncer.cn/xhtb-dbs/dbsyncer:latest
-docker pull images.dbsyncer.cn/xhtb-dbs/dbsyncer:2.1.5
+docker pull images.dbsyncer.cn/xhtb-dbs/dbsyncer:2.1.7
 # 专业版
 docker pull images.dbsyncer.cn/xhtb-dbs/dbsyncer-enterprise:latest
-docker pull images.dbsyncer.cn/xhtb-dbs/dbsyncer-enterprise:2.1.5
+docker pull images.dbsyncer.cn/xhtb-dbs/dbsyncer-enterprise:2.1.7
 ```
 
 * 运行命令
@@ -153,17 +153,30 @@ $ ./build.sh
 | Linux   | Intel(R) Xeon(R) CPU E5-2696 v3B 8核心 内存48GB | 1亿条 | 37分52秒 |
 | Windows | AMD Ryzen 7 5800x 8核心 12GB                  | 1亿条 | 57分43秒 |
 
-#### 增量同步
+#### 专业版性能测试（实测数据）
 
-| 系统      | 机器配置                                        | 分配内存 | TPS    | 峰值      |
-|---------|---------------------------------------------|------|--------|---------|
-| Mac     | Apple M3 Pro 12核心 内存18GB                    | 4GB  | 8112/秒 | 11000/秒 |
-| Linux   | Intel(R) Xeon(R) CPU E5-2696 v3B 8核心 内存48GB | 4GB  | 8000/秒 | 10000/秒 |
-| Windows | AMD Ryzen 7 5800x 8核心 12GB                  | 4GB  | 7553/秒 | 9000/秒  |
+多节点分布式集群实测：全量与增量引擎协同加速，吞吐显著优于单机部署与社区版。
 
-<img src="https://foruda.gitee.com/images/1722860668272963387/7110f00f_376718.png" />
+| 场景   | 指标       | 结果           |
+|------|----------|--------------|
+| 全量同步 | 1 亿条数据耗时 | **10m 15s**  |
+| 增量同步 | 平均 TPS   | **33,797/s** |
+| 增量同步 | 峰值 TPS   | **50,491/s** |
 
-<img src="https://foruda.gitee.com/images/1732952268144233045/b607609e_376718.png" />
+#### 测试环境 · 多节点集群
+
+| 节点   | 机器配置                       |
+|------|----------------------------|
+| 节点 1 | Apple M5 Air · 10 核 · 24GB |
+| 节点 2 | Apple M3 Pro · 12 核 · 18GB |
+
+<img src="https://foruda.gitee.com/images/1795073396322895477/b1035cda_13397205.png" />
+
+<img src="https://foruda.gitee.com/images/1795073444613715622/2742d93e_13397205.png" />
+
+<img src="https://foruda.gitee.com/images/1795074476180664836/68f29194_13397205.png" />
+
+<img src="https://foruda.gitee.com/images/1795074382071170265/4a489d87_13397205.png" />
 
 [专业版介绍](https://gitee.com/ghi/dbsyncer/wikis/DBSyncer%E4%B8%93%E4%B8%9A%E7%89%88)
 
@@ -185,10 +198,10 @@ SQLServer无法连接。案例：[驱动程序无法通过使用安全套接字�
 欢迎大家提需求和建议[【新建issuses】](https://gitee.com/ghi/dbsyncer/issues/new?issue%5Bassignee_id%5D=0&issue%5Bmilestone_id%5D=0)!
 （详细描述你的原始需求，我们会帮你提供一些方案，节约大家的成本）
 
-1) **内推项目** 如您觉得项目不错，可推荐到公司，建立长期稳定的商业合作，提供更专业的技术服务。（入群联系群主）
-2) **参与开发** 项目成员有不同专业的大佬，相信一定能找到您比较感兴趣的方向，欢迎加入团队！（入群联系群主）
-3) 开源不易，感谢粉丝朋友们的支持！[【捐赠者名单】](https://gitee.com/ghi/dbsyncer/issues/I4HL3C)
+1. **内推项目** 如您觉得项目不错，可推荐到公司，建立长期稳定的商业合作，提供更专业的技术服务。（入群联系群主）
+2. **参与开发** 项目成员有不同专业的大佬，相信一定能找到您比较感兴趣的方向，欢迎加入团队！（入群联系群主）
+3. 开源不易，感谢粉丝朋友们的支持！[【捐赠者名单】](https://gitee.com/ghi/dbsyncer/issues/I4HL3C)
 
 <p>
 <img src="https://foruda.gitee.com/images/1736348493470674811/5761f9e8_13999669.png "二维码_01.png"" title="微信扫码" width="258px" height="283.8px" /><img src="https://foruda.gitee.com/images/1736348568894927308/12fe6e2d_13999669.png "二维码_02.png"" title="微信扫码" width="258px" height="283.8px" /><img src="https://foruda.gitee.com/images/1738991478241390049/8f566d69_13999669.png "哔站二维码.png"" title="微信扫码" width="258px" height="283.8px" />
-<p>
+</p>
