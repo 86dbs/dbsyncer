@@ -43,7 +43,6 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -56,13 +55,11 @@ public class OracleListener extends AbstractDatabaseListener {
 
     private final Logger logger = LoggerFactory.getLogger(getClass());
     private final String REDO_POSITION = "position";
-    private final Map<String, List<Field>> tableFiledMap = new ConcurrentHashMap<>();
     private LogMiner logMiner;
 
-    @Override
-    public void init() {
-        super.init();
-        sourceTable.forEach(table -> tableFiledMap.put(table.getName(), table.getColumn()));
+    private List<Field> sourceFields(String tableName) {
+        org.dbsyncer.sdk.model.Table source = findSourceTable(tableName);
+        return source == null ? null : source.getColumn();
     }
 
     @Override
@@ -123,8 +120,8 @@ public class OracleListener extends AbstractDatabaseListener {
         if (statement instanceof Update) {
             Update update = (Update) statement;
             String tableName = getTableName(update.getTable());
-            if (tableFiledMap.containsKey(tableName)) {
-                List<Field> fields = tableFiledMap.get(tableName);
+            List<Field> fields = sourceFields(tableName);
+            if (fields != null) {
                 UpdateSql parser = new UpdateSql(update, fields);
                 List<Object> data = parser.parseColumns();
                 // 缺列哨兵 + 大 LOB 的 EMPTY_BLOB/EMPTY_CLOB 占位，均需按主键回查实值
@@ -142,8 +139,8 @@ public class OracleListener extends AbstractDatabaseListener {
         if (statement instanceof Insert) {
             Insert insert = (Insert) statement;
             String tableName = getTableName(insert.getTable());
-            if (tableFiledMap.containsKey(tableName)) {
-                List<Field> fields = tableFiledMap.get(tableName);
+            List<Field> fields = sourceFields(tableName);
+            if (fields != null) {
                 InsertSql parser = new InsertSql(insert, fields);
                 List<Object> data = parser.parseColumns();
                 List<Integer> lobIndexes = OracleLobRedoHelper.findEmptyLobPlaceholderIndexes(fields, data);
@@ -160,8 +157,9 @@ public class OracleListener extends AbstractDatabaseListener {
         if (statement instanceof Delete) {
             Delete delete = (Delete) statement;
             String tableName = getTableName(delete.getTable());
-            if (tableFiledMap.containsKey(tableName)) {
-                DeleteSql parser = new DeleteSql(delete, tableFiledMap.get(tableName));
+            List<Field> fields = sourceFields(tableName);
+            if (fields != null) {
+                DeleteSql parser = new DeleteSql(delete, fields);
                 trySendEvent(new RowChangedEvent(tableName, ConnectorConstant.OPERTION_DELETE, parser.parseColumns(), null, event.getScn()));
             }
         }
@@ -169,7 +167,7 @@ public class OracleListener extends AbstractDatabaseListener {
         if (statement instanceof Alter) {
             Alter alter = (Alter) statement;
             String tableName = getTableName(alter.getTable());
-            if (tableFiledMap.containsKey(tableName)) {
+            if (findSourceTable(tableName) != null) {
                 logger.info("sql:{}", event.getRedoSql());
                 trySendEvent(new DDLChangedEvent(tableName, ConnectorConstant.OPERTION_ALTER, event.getRedoSql(), null, event.getScn()));
             }

@@ -4,6 +4,7 @@
 package org.dbsyncer.biz.checker.impl.tablegroup;
 
 import org.dbsyncer.biz.BizException;
+import org.dbsyncer.biz.MappingTableCatalog;
 import org.dbsyncer.biz.RepeatedTableGroupException;
 import org.dbsyncer.biz.checker.AbstractChecker;
 import org.dbsyncer.common.model.ConfigModel;
@@ -20,7 +21,9 @@ import org.dbsyncer.parser.util.ConnectorInstanceUtil;
 import org.dbsyncer.parser.util.ConnectorServiceContextUtil;
 import org.dbsyncer.parser.util.PickerUtil;
 import org.dbsyncer.sdk.connector.DefaultConnectorServiceContext;
+import org.dbsyncer.sdk.connector.database.CatalogQuery;
 import org.dbsyncer.sdk.constant.ConfigConstant;
+import org.dbsyncer.sdk.enums.TableTypeEnum;
 import org.dbsyncer.sdk.model.Field;
 import org.dbsyncer.sdk.model.MetaInfo;
 import org.dbsyncer.sdk.model.Table;
@@ -34,6 +37,9 @@ import org.springframework.util.Assert;
 import javax.annotation.Resource;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
+import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -41,6 +47,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -62,9 +69,21 @@ public class TableGroupChecker extends AbstractChecker {
     @Resource
     private TableGroupProfile tableGroupProfile;
 
+    @Resource
+    private MappingTableCatalog tableCatalog;
+
     @Override
     public ConfigModel checkAddConfigModel(Map<String, String> params) {
-        logger.info("params:{}", params);
+        return checkAddConfigModel(params, false);
+    }
+
+    /** 自动匹配已经从两端目录确认表名和类型，仍需校验重复关系、字段及主键。 */
+    public TableGroup checkAddConfigModel(Map<String, String> params, boolean matched) {
+        return buildTableGroup(params, matched, false);
+    }
+
+    protected TableGroup buildTableGroup(Map<String, String> params, boolean matched, boolean pairsChecked) {
+        logger.debug("mappingId={}, sourceTable={}, targetTable={}", params.get("mappingId"), params.get("sourceTable"), params.get("targetTable"));
         String mappingId = params.get("mappingId");
         String sourceTable = params.get("sourceTable");
         String targetTable = params.get("targetTable");
@@ -81,16 +100,19 @@ public class TableGroupChecker extends AbstractChecker {
         Mapping mapping = mappingProfile.get(mappingId);
         Assert.notNull(mapping, "mapping can not be null.");
 
-        // 检查是否存在重复映射关系（批量新增可由 Service 预检后跳过）
-        if (!StringUtil.equals(params.get("skipRepeatedCheck"), Boolean.TRUE.toString())) {
+        if (!pairsChecked) {
             checkRepeatedTable(mappingId, sourceTable, targetTable);
         }
 
         // 获取连接器信息
         TableGroup tableGroup = new TableGroup();
         tableGroup.setTaskId(mappingId);
-        Table source = findTable(mapping.getSourceTable(), sourceTable, sourceType);
-        Table target = findTable(mapping.getTargetTable(), targetTable, targetType);
+        Table source = matched && !isCustom(sourceType) ? physicalTable(sourceTable, sourceType) : resolveTable(
+                ConnectorServiceContextUtil.buildConnectorServiceContext(mapping, true),
+                mapping.getSourceTable(), sourceTable, sourceType);
+        Table target = matched && !isCustom(targetType) ? physicalTable(targetTable, targetType) : resolveTable(
+                ConnectorServiceContextUtil.buildConnectorServiceContext(mapping, false),
+                mapping.getTargetTable(), targetTable, targetType);
         tableGroup.setSourceTable(updateTableColumn(mapping, ConnectorInstanceUtil.SOURCE_SUFFIX, sourceTablePK, source));
         tableGroup.setTargetTable(updateTableColumn(mapping, ConnectorInstanceUtil.TARGET_SUFFIX, targetTablePK, target));
 
@@ -135,6 +157,187 @@ public class TableGroupChecker extends AbstractChecker {
         mergeConfig(mapping, tableGroup);
 
         return tableGroup;
+    }
+
+    /** 手动提交先整批查重，再加载字段；自动添加保留跳过已有关系的语义。 */
+    public void checkSelectedGroups(Map<String, String> params, DefaultConnectorServiceContext source,
+                                    DefaultConnectorServiceContext target, boolean skipRepeated,
+                                    Consumer<TableGroup> writer) {
+        Assert.hasText(params.get("sourceTable"), "请选择数据源表");
+        Assert.hasText(params.get("targetTable"), "请选择目标源表");
+        Selection sources = new Selection(params.get("sourceTable"));
+        Selection targets = new Selection(params.get("targetTable"));
+        Assert.isTrue(sources.size() == targets.size(), "数据源表和目标源表关系必须为一组");
+        Selection sourceTypes = types(params.get("sourceTypes"), sources.size());
+        Selection targetTypes = types(params.get("targetTypes"), targets.size());
+        BitSet duplicates = duplicates(sources, targets, skipRepeated);
+
+        // 先校验全部批次，避免最后一批才发现重复或表名错误时前面的映射已写入。
+        for (int start = 0; start < sources.size(); start += CatalogQuery.BATCH_SIZE) {
+            int end = Math.min(start + CatalogQuery.BATCH_SIZE, sources.size());
+            String[] left = sources.slice(start, end);
+            String[] right = targets.slice(start, end);
+            if (!skipRepeated) {
+                Map.Entry<String, String> duplicate = tableGroupProfile.findExistingTablePair(source.getMappingId(), left, right);
+                if (duplicate != null) {
+                    throw new RepeatedTableGroupException("映射关系已存在：" + duplicate.getKey() + " > " + duplicate.getValue());
+                }
+            }
+            validateSelection(source, left, sourceTypes, params.get("sourceType"), start);
+            validateSelection(target, right, targetTypes, params.get("targetType"), start);
+        }
+        for (int i = 0; i < sources.size(); i++) {
+            if (duplicates.get(i)) {
+                continue;
+            }
+            Map<String, String> item = new HashMap<>(params);
+            item.put("sourceTable", sources.get(i));
+            item.put("targetTable", targets.get(i));
+            if (sourceTypes != null) {
+                item.put("sourceType", sourceTypes.get(i));
+            }
+            if (targetTypes != null) {
+                item.put("targetType", targetTypes.get(i));
+            }
+            TableGroup group;
+            try {
+                group = buildTableGroup(item, true, !skipRepeated);
+            } catch (RepeatedTableGroupException e) {
+                if (!skipRepeated) {
+                    throw e;
+                }
+                continue;
+            }
+            writer.accept(group);
+        }
+    }
+
+    private Selection types(String values, int size) {
+        if (StringUtil.isBlank(values)) {
+            return null;
+        }
+        Selection types = new Selection(values);
+        Assert.isTrue(types.size() == size, "表名和表类型数量不一致");
+        return types;
+    }
+
+    /** 只排序行号，按源、目标原文逐一比较；写入仍按用户选择顺序。 */
+    private BitSet duplicates(Selection sources, Selection targets, boolean skipRepeated) {
+        BitSet duplicates = new BitSet();
+        Integer[] order = new Integer[sources.size()];
+        for (int i = 0; i < order.length; i++) {
+            order[i] = i;
+        }
+        Comparator<Integer> byPair = (a, b) -> {
+            int result = sources.compare(a, b);
+            return result == 0 ? targets.compare(a, b) : result;
+        };
+        Arrays.sort(order, byPair);
+        for (int i = 1; i < order.length; i++) {
+            int row = order[i];
+            if (byPair.compare(order[i - 1], row) == 0) {
+                if (!skipRepeated) {
+                    throw new RepeatedTableGroupException("本次提交包含重复映射：" + sources.get(row) + " > " + targets.get(row));
+                }
+                duplicates.set(row);
+            }
+        }
+        return duplicates;
+    }
+
+    private void validateSelection(DefaultConnectorServiceContext context, String[] names, Selection types,
+                                   String defaultType, int start) {
+        Set<String> physical = new HashSet<>();
+        for (int i = 0; i < names.length; i++) {
+            Assert.hasText(names[i], "表名称不能为空");
+            String type = types == null ? defaultType : types.get(start + i);
+            Assert.hasText(type, "表类型不能为空");
+            if (!isCustom(type)) {
+                physical.add(names[i]);
+            }
+        }
+        Map<String, Table> resolved = tableCatalog.resolve(context, physical);
+        for (int i = 0; i < names.length; i++) {
+            String type = types == null ? defaultType : types.get(start + i);
+            Table table = resolved.get(names[i]);
+            if (!isCustom(type) && (table == null || !table.getType().equals(type))) {
+                throw new BizException("表不存在或类型已变化，请刷新后重试：" + names[i]);
+            }
+        }
+    }
+
+    /** 仅保存原始请求中的分隔位置，避免同时复制数十万份表名和类型字符串。 */
+    private static final class Selection {
+        private final String text;
+        private final int[] starts;
+
+        private Selection(String text) {
+            this.text = text;
+            int count = 1;
+            for (int i = 0; i < text.length(); i++) {
+                if (text.charAt(i) == '|') {
+                    count++;
+                }
+            }
+            starts = new int[count + 1];
+            for (int i = 1; i < count; i++) {
+                starts[i] = text.indexOf('|', starts[i - 1]) + 1;
+            }
+            starts[count] = text.length() + 1;
+        }
+
+        private int size() {
+            return starts.length - 1;
+        }
+
+        private String get(int row) {
+            return text.substring(starts[row], starts[row + 1] - 1);
+        }
+
+        private String[] slice(int start, int end) {
+            String[] values = new String[end - start];
+            for (int i = start; i < end; i++) {
+                values[i - start] = get(i);
+            }
+            return values;
+        }
+
+        private int compare(int a, int b) {
+            int left = starts[a];
+            int right = starts[b];
+            int leftEnd = starts[a + 1] - 1;
+            int rightEnd = starts[b + 1] - 1;
+            while (left < leftEnd && right < rightEnd) {
+                int diff = text.charAt(left++) - text.charAt(right++);
+                if (diff != 0) {
+                    return diff;
+                }
+            }
+            return Integer.compare(leftEnd - left, rightEnd - right);
+        }
+    }
+
+    protected boolean isCustom(String type) {
+        return TableTypeEnum.SQL.getCode().equals(type) || TableTypeEnum.SEMI.getCode().equals(type);
+    }
+
+    protected Table physicalTable(String name, String type) {
+        Table table = new Table();
+        table.setName(name);
+        table.setType(type);
+        return table;
+    }
+
+    protected Table resolveTable(DefaultConnectorServiceContext context, List<Table> tables, String name, String type) {
+        if (isCustom(type)) {
+            Table custom = findTable(tables, name, type);
+            return JsonUtil.jsonToObj(JsonUtil.objToJson(custom), Table.class);
+        }
+        Table table = tableCatalog.find(context, name, type);
+        if (table == null) {
+            throw new BizException("TableName not found.");
+        }
+        return table;
     }
 
     public Table findTable(List<Table> tables, String tableName, String type) {

@@ -947,6 +947,7 @@ public class MySQLStorageService extends AbstractStorageService {
             return;
         }
         if (StorageEnum.TABLE_GROUP.getType().equals(type)) {
+            createIndexIfNotExist(table, "IDX_TG_SOURCE", "`TASK_ID`,`SOURCE_TABLE`,`SORT_INDEX`,`ID`");
             createIndexIfNotExist(table, "IDX_TG_MAPPING",
                     "`TASK_ID`,`SOURCE_CONNECTOR_ID`,`TARGET_CONNECTOR_ID`,`SOURCE_DATABASE`,`TARGET_DATABASE`,`SOURCE_SCHEMA`,`TARGET_SCHEMA`,`SORT_INDEX`");
             return;

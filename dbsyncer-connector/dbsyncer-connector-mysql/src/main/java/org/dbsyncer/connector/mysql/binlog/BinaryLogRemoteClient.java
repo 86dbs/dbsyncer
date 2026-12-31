@@ -15,7 +15,6 @@ import com.github.shyiko.mysql.binlog.event.RotateEventData;
 import com.github.shyiko.mysql.binlog.event.TableMapEventData;
 import com.github.shyiko.mysql.binlog.event.deserialization.AnnotateRowsEventDataDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.ChecksumType;
-import com.github.shyiko.mysql.binlog.event.deserialization.EventDataDeserializationException;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDataDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventDeserializer;
 import com.github.shyiko.mysql.binlog.event.deserialization.EventHeaderV4Deserializer;
@@ -51,6 +50,7 @@ import com.github.shyiko.mysql.binlog.network.protocol.command.DumpBinaryLogComm
 import com.github.shyiko.mysql.binlog.network.protocol.command.DumpBinaryLogGtidCommand;
 import com.github.shyiko.mysql.binlog.network.protocol.command.QueryCommand;
 import com.github.shyiko.mysql.binlog.network.protocol.command.SSLRequestCommand;
+import org.dbsyncer.common.IncrementPausedException;
 import org.dbsyncer.common.util.StringUtil;
 import org.dbsyncer.connector.mysql.deserializer.DeleteDeserializer;
 import org.dbsyncer.connector.mysql.deserializer.ExtDeleteDeserializer;
@@ -71,10 +71,10 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.security.GeneralSecurityException;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -83,8 +83,6 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 import static com.github.shyiko.mysql.binlog.event.EventType.GTID;
 
@@ -157,6 +155,8 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
      * 最近一次收到 binlog 事件（含心跳事件）的时间，keepalive 线程据此判断连接是否存活。
      */
     private volatile long eventLastSeen;
+    private volatile boolean dispatching;
+    private volatile boolean missingBinlog;
     private Thread worker;
     private Thread keepAlive;
     private String workerThreadName;
@@ -172,7 +172,6 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
     private Boolean isMariaDB;
 
     private static final long MYSQL_VERSION_8_4 = 8400000000L;
-    private static final Pattern NEXT_POSITION_PATTERN = Pattern.compile("nextPosition=(\\d+)");
 
     private final List<EventListener> eventListeners = new CopyOnWriteArrayList<>();
     private final List<BinaryLogRemoteClient.LifecycleListener> lifecycleListeners = new CopyOnWriteArrayList<>();
@@ -227,11 +226,12 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
                 openChannel();
                 long epoch = connectionEpoch.incrementAndGet();
                 connected = true;
-                spawnKeepAliveThread(epoch);
                 requestBinaryLogStream();
                 ensureEventDeserializerHasRequiredEDDs();
-                spawnWorkerThread(epoch);
                 lifecycleListeners.forEach(listener -> listener.onConnect(this));
+                eventLastSeen = System.currentTimeMillis();
+                spawnKeepAliveThread(epoch);
+                spawnWorkerThread(epoch);
             } catch (Exception e) {
                 rollbackConnectAttempt();
                 throw e;
@@ -250,7 +250,7 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
         try {
             closeChannel(channel);
         } catch (IOException ex) {
-            logger.warn("Failed to close channel during connect rollback: {}", ex.getMessage());
+            logger.warn("Failed to close channel during connect rollback", ex);
         }
         channel = null;
         Thread workerToStop = this.worker;
@@ -369,7 +369,7 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
             } catch (Exception e) {
                 // 不支持心跳（MySQL < 5.6、GoldenDB 等兼容库）时降级：keepalive 不再主动探测，
                 // 连接状态交由 worker 线程读取 socket 的 EOF 检测（避免 Ping 响应混入 binlog 事件流）
-                logger.warn("Failed to enable binlog heartbeat ({}), keepalive will rely on socket EOF detection", e.getMessage());
+                logger.warn("Failed to enable binlog heartbeat, keepalive will rely on socket EOF detection", e);
                 heartbeatInterval = 0;
             }
         }
@@ -383,13 +383,17 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
     private void validateRequestedBinlogOrFallback() throws IOException {
         channel.write(new QueryCommand("SHOW BINARY LOGS"));
         ResultSetRowPacket[] logs = readResultSet();
-        if (logs.length == 0) {
+        if (logs.length == 0 && !missingBinlog) {
             return;
         }
         boolean exists = Arrays.stream(logs).anyMatch(r->binlogFilename.equals(r.getValue(0)));
-        if (!exists) {
-            logger.warn("Requested binlog {} no longer exists, fallback to latest.", binlogFilename);
+        if (!exists || missingBinlog) {
+            String missing = binlogFilename;
+            long requested = binlogPosition;
             fetchBinlogFilenameAndPosition();
+            missingBinlog = false;
+            logger.warn("Binlog 文件已清理，按既有策略跳到最新位置，期间数据可能缺失：{}/{} -> {}/{}",
+                    missing, requested, binlogFilename, binlogPosition);
         }
     }
 
@@ -424,7 +428,7 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
     private void listenForEventPackets(final PacketChannel listenChannel, final long epoch) {
         ByteArrayInputStream inputStream = listenChannel.getInputStream();
         try {
-            while (inputStream.peek() != -1) {
+            while (!stopped && epoch == connectionEpoch.get() && inputStream.peek() != -1) {
                 int packetLength = inputStream.readInteger(3);
                 // 1 byte for sequence
                 inputStream.skip(1);
@@ -440,10 +444,19 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
                 }
                 Event event = eventDeserializer.nextEvent(packetLength == MAX_PACKET_LENGTH ? new ByteArrayInputStream(readPacketSplitInChunks(inputStream, packetLength - 1)) : inputStream);
                 if (event != null) {
-                    eventLastSeen = System.currentTimeMillis();
-                    updateGtidSet(event);
-                    notifyEventListeners(event);
-                    updateClientBinlogFilenameAndPosition(event);
+                    // 下游背压会阻塞读取，派发期间不能据心跳超时重建连接。
+                    dispatching = true;
+                    try {
+                        if (!connected || epoch != connectionEpoch.get() || listenChannel != channel) {
+                            return;
+                        }
+                        notifyEventListeners(event);
+                        updateGtidSet(event);
+                        updateClientBinlogFilenameAndPosition(event);
+                    } finally {
+                        eventLastSeen = System.currentTimeMillis();
+                        dispatching = false;
+                    }
                     continue;
                 }
                 throw new EOFException("event data deserialization exception");
@@ -705,7 +718,7 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
     }
 
     private ResultSetRowPacket[] readResultSet() throws IOException {
-        List<ResultSetRowPacket> resultSet = new LinkedList();
+        List<ResultSetRowPacket> resultSet = new ArrayList<>();
         byte[] statementResult = readPacketNoSequence();
         if (statementResult[0] == (byte) 0xFF /* error */) {
             byte[] bytes = Arrays.copyOfRange(statementResult, 1, statementResult.length);
@@ -741,7 +754,7 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
             tableMapEventByTableId = new HashMap<>();
         }
 
-        IdentityHashMap eventDataDeserializers = new IdentityHashMap();
+        Map<EventType, EventDataDeserializer> eventDataDeserializers = new IdentityHashMap<>();
         if (null == eventDeserializer) {
             this.eventDeserializer = new EventDeserializer(new EventHeaderV4Deserializer(), new NullEventDataDeserializer(), eventDataDeserializers, tableMapEventByTableId);
         }
@@ -770,13 +783,8 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
             event = new Event(event.getHeader(), ((EventDeserializer.EventDataWrapper) event.getData()).getExternal());
         }
         for (BinaryLogRemoteClient.EventListener eventListener : eventListeners) {
-            try {
-                eventListener.onEvent(event);
-            } catch (Exception e) {
-                if (logger.isWarnEnabled()) {
-                    logger.warn(eventListener + " choked on " + event, e);
-                }
-            }
+            // 投递失败时中断本次读取，禁止继续处理后续事务并提交其位点。
+            eventListener.onEvent(event);
         }
     }
 
@@ -820,7 +828,7 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
                     // 优先使用 MySQL 原生心跳检测连接（与事件流同通道，不额外发命令）。
                     // 心跳不可用时（GoldenDB 等兼容库可能拒绝 SET @master_heartbeat_period）不再发送 PingCommand：
                     // Ping 响应会混入 binlog 事件流导致流错位，改为依赖 worker 线程读取 socket 的 EOF 感知断开并触发重连。
-                    if (heartbeatInterval > 0) {
+                    if (heartbeatInterval > 0 && !dispatching) {
                         if (System.currentTimeMillis() - eventLastSeen > TimeUnit.SECONDS.toMillis(10)) {
                             throw new IOException("no binlog event received within keepalive interval");
                         }
@@ -891,16 +899,24 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
             return;
         }
         logger.error(e.getMessage(), e);
-        if (e instanceof ServerException) {
-            ServerException serverException = (ServerException) e;
-            // 若binlog文件不存在（错误码1236），下次重连时回退到最新位置
-            if (serverException.getErrorCode() == 1236) {
-                binlogFilename = null;
-                binlogPosition = 0;
+        // 已冻结的任务必须重新绑定。反复连接无法恢复，也不能跳过缺少 TABLE_MAP 的事件。
+        if (e instanceof IncrementPausedException || isIncompleteEventGroupFailure(e)) {
+            try {
+                lifecycleListeners.forEach(listener -> listener.onException(this, e));
+            } finally {
+                try {
+                    disconnect();
+                } catch (Exception closeError) {
+                    logger.error("关闭异常 Binlog 连接失败", closeError);
+                }
             }
-        } else {
-            // 位点落在 TABLE_MAP 与 ROW 事件组中间时，同位点重连会永久失败；直接跳到事件 nextPosition
-            trySkipIncompleteEventGroup(e);
+            return;
+        }
+        // 文件在校验与 dump 之间被清理时，保留服务端的明确缺文件信号。其他 1236 由文件列表判定。
+        if (e instanceof ServerException && ((ServerException) e).getErrorCode() == 1236) {
+            String message = String.valueOf(e.getMessage()).toLowerCase(java.util.Locale.ROOT);
+            missingBinlog = message.contains("could not find first log file name in binary log index file")
+                    || message.contains("could not find target log");
         }
         connectedError = true;
         lifecycleListeners.forEach(listener -> listener.onException(this, e));
@@ -926,63 +942,6 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
             current = current.getCause();
         }
         return false;
-    }
-
-    /**
-     * MissingTableMap 为确定性命中：将 {@link #binlogPosition} 推进到事件头 nextPosition，重连后继续读；
-     * 同组内若仍缺 TABLE_MAP 会再次跳过，直到读到可解析事件。
-     */
-    private void trySkipIncompleteEventGroup(Exception e) {
-        if (!isIncompleteEventGroupFailure(e)) {
-            return;
-        }
-        String file = binlogFilename == null ? "" : binlogFilename;
-        long nextPosition = resolveNextPosition(e);
-        if (nextPosition <= 0 || nextPosition <= binlogPosition) {
-            logger.error("binlog 位点落在事件组中间 {}/{}, 但无法解析有效 nextPosition，无法自动跳过", file, binlogPosition);
-            return;
-        }
-        long from = binlogPosition;
-        binlogPosition = nextPosition;
-        logger.warn("已跳过不完整 binlog 事件组 {}/{} -> {}/{}", file, from, file, nextPosition);
-    }
-
-    /**
-     * 从反序列化异常中解析事件头 nextPosition；失败时回退解析异常文案。
-     */
-    static long resolveNextPosition(Throwable throwable) {
-        Throwable current = throwable;
-        while (current != null) {
-            if (current instanceof EventDataDeserializationException) {
-                EventHeader header = ((EventDataDeserializationException) current).getEventHeader();
-                if (header instanceof EventHeaderV4) {
-                    long nextPosition = ((EventHeaderV4) header).getNextPosition();
-                    if (nextPosition > 0) {
-                        return nextPosition;
-                    }
-                }
-            }
-            current = current.getCause();
-        }
-        current = throwable;
-        while (current != null) {
-            String message = current.getMessage();
-            if (message != null) {
-                Matcher matcher = NEXT_POSITION_PATTERN.matcher(message);
-                if (matcher.find()) {
-                    try {
-                        long nextPosition = Long.parseLong(matcher.group(1));
-                        if (nextPosition > 0) {
-                            return nextPosition;
-                        }
-                    } catch (NumberFormatException ignore) {
-                        // continue
-                    }
-                }
-            }
-            current = current.getCause();
-        }
-        return -1L;
     }
 
     @Override

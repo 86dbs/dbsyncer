@@ -14,6 +14,7 @@ import org.dbsyncer.sdk.config.SqlBuilderConfig;
 import org.dbsyncer.sdk.connector.ConfigValidator;
 import org.dbsyncer.sdk.connector.ConnectorServiceContext;
 import org.dbsyncer.sdk.connector.database.AbstractDatabaseConnector;
+import org.dbsyncer.sdk.connector.database.CatalogQuery;
 import org.dbsyncer.sdk.connector.database.Database;
 import org.dbsyncer.sdk.connector.database.DatabaseConnectorInstance;
 import org.dbsyncer.sdk.constant.DatabaseConstant;
@@ -30,12 +31,14 @@ import org.dbsyncer.sdk.schema.SchemaResolver;
 import org.dbsyncer.sdk.util.PrimaryKeyUtil;
 
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -99,29 +102,23 @@ public final class OceanBaseConnector extends AbstractDatabaseConnector {
     }
 
     @Override
-    public List<Table> getTable(DatabaseConnectorInstance connectorInstance, ConnectorServiceContext context) {
-        String database = context.getCatalog();
-        if (StringUtil.isBlank(database)) {
-            return Collections.emptyList();
+    protected CatalogQuery catalogQuery(Connection connection, ConnectorServiceContext context) throws SQLException {
+        String owner = context.getCatalog();
+        return StringUtil.isBlank(owner) ? null : new CatalogQuery("SELECT TABLE_NAME AS table_name,"
+                + " CASE WHEN TABLE_TYPE = 'VIEW' THEN 'VIEW' ELSE 'TABLE' END AS table_type"
+                + " FROM information_schema.tables WHERE TABLE_SCHEMA = ?"
+                + " AND TABLE_TYPE IN ('BASE TABLE','TABLE','VIEW')", owner);
+    }
+
+    @Override
+    protected void scanTableRows(Connection connection, ConnectorServiceContext context, String exactName,
+                                 Consumer<Table> consumer) throws SQLException {
+        String owner = context.getCatalog();
+        if (StringUtil.isBlank(owner)) {
+            return;
         }
-        return connectorInstance.execute(databaseTemplate -> {
-            List<Map<String, Object>> rows = databaseTemplate.queryForList(QUERY_TABLES, database);
-            if (CollectionUtils.isEmpty(rows)) {
-                return Collections.emptyList();
-            }
-            List<Table> tables = new ArrayList<>(rows.size());
-            for (Map<String, Object> row : rows) {
-                Object nameValue = row.get("TABLE_NAME");
-                if (nameValue == null) {
-                    continue;
-                }
-                Table table = new Table();
-                table.setName(String.valueOf(nameValue));
-                table.setType(resolveTableType(row.get("TABLE_TYPE")));
-                tables.add(table);
-            }
-            return tables;
-        });
+        String sql = QUERY_TABLES + (exactName == null ? "" : " AND TABLE_NAME = ?");
+        scanCatalogQuery(connection, sql, owner, exactName, this::resolveTableType, consumer);
     }
 
     @Override

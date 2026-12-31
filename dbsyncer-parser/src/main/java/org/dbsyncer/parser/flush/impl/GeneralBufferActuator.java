@@ -56,11 +56,11 @@ import org.springframework.util.Assert;
 import javax.annotation.PostConstruct;
 import javax.annotation.Resource;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.Executor;
-import java.util.stream.Collectors;
 
 /**
  * 通用执行器（单线程消费，多线程批量写，按序执行）
@@ -119,6 +119,14 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
     @Resource
     private RsaManager rsaManager;
 
+    protected TableGroupContext getTableGroupContext() {
+        return tableGroupContext;
+    }
+
+    protected SystemConfigProfile getSystemConfigProfile() {
+        return systemConfigProfile;
+    }
+
     @PostConstruct
     public void init() {
         setConfig(generalBufferConfig);
@@ -127,7 +135,9 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
 
     @Override
     protected String getPartitionKey(WriterRequest request) {
-        return request.getTableName();
+        // 公共通道可能同时承载多个任务的同名表。
+        return request.getChangedOffset() != null && request.getChangedOffset().tracksCompletion()
+                ? request.getTaskId() + ":" + request.getTableName() : request.getTableName();
     }
 
     @Override
@@ -136,6 +146,7 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
             response.addData(request.getRow());
         }
         if (request.getChangedOffset() != null) {
+            response.track(request.getChangedOffset());
             response.setChangedOffset(request.getChangedOffset());
         }
         if (!response.isMerged()) {
@@ -170,11 +181,14 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
 
         switch (response.getTypeEnum()) {
             case DDL:
-                tableGroupContext.update(mapping, pickers.stream().map(picker -> {
+                for (TableGroupPicker picker : pickers) {
                     TableGroup tableGroup = tableGroupProfile.getTableGroup(picker.getTableGroup().getId());
                     parseDDl(response, mapping, tableGroup);
-                    return tableGroup;
-                }).collect(Collectors.toList()));
+                    tableGroupContext.update(mapping, Collections.singletonList(tableGroup));
+                }
+                if (shouldPublishOffsetRefresh() && (!pickers.isEmpty() || response.getChangedOffset().tracksCompletion())) {
+                    completeBatch(response);
+                }
                 break;
             case SCAN:
                 pickers.forEach(picker -> distributeTableGroup(response, mapping, picker, picker.getSourceFields(), false));
@@ -182,11 +196,19 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
             case ROW:
                 pickers.forEach(picker -> distributeTableGroup(response, mapping, picker, picker.getTableGroup().getSourceTable().getColumn(), true));
                 if (shouldPublishOffsetRefresh()) {
-                    publishOffsetRefresh(response.getChangedOffset());
+                    completeBatch(response);
                 }
                 break;
             default:
                 break;
+        }
+    }
+
+    private void completeBatch(WriterResponse response) {
+        if (response.getChangedOffset().tracksCompletion()) {
+            response.complete();
+        } else {
+            publishOffsetRefresh(response.getChangedOffset());
         }
     }
 
@@ -207,7 +229,9 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
 
     @Override
     protected void offerFailed(BlockingQueue<WriterRequest> queue, WriterRequest request) {
-        throw new QueueOverflowException("缓存队列已满");
+        if (isRunning(request)) {
+            throw new QueueOverflowException("缓存队列已满");
+        }
     }
 
     @Override
@@ -318,13 +342,8 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
 
             // 6.持久化存储 & 更新缓存配置
             tableGroupProfile.editTableGroup(tableGroup);
-
-            // 7.发布更新事件
-            if (shouldPublishOffsetRefresh()) {
-                publishOffsetRefresh(response.getChangedOffset());
-            }
         } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+            throw new IllegalStateException("更新 DDL 映射失败：" + tableGroup.getId(), e);
         }
     }
 

@@ -147,11 +147,9 @@ public abstract class AbstractBufferActuator<Request extends BufferRequest, Resp
 
     @Override
     public void offer(BufferRequest request) {
-        if (queue.offer((Request) request)) {
-            return;
-        }
-        if (isRunning(request)) {
-            offerFailed(queue, (Request) request);
+        Request item = (Request) request;
+        if (!queue.offer(item)) {
+            offerFailed(queue, item);
         }
     }
 

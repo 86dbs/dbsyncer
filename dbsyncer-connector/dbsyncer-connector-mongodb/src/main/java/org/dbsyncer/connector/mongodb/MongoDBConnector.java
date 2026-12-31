@@ -3,6 +3,7 @@
  */
 package org.dbsyncer.connector.mongodb;
 
+import com.mongodb.client.ListCollectionNamesIterable;
 import com.mongodb.client.MongoCollection;
 import com.mongodb.client.MongoCursor;
 import com.mongodb.client.MongoDatabase;
@@ -56,6 +57,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -135,23 +138,68 @@ public final class MongoDBConnector extends AbstractConnector implements Connect
     }
 
     @Override
-    public List<Table> getTable(MongoConnectorInstance connectorInstance, ConnectorServiceContext context) {
-        String databaseName = resolveDatabase(connectorInstance, context);
-        if (StringUtil.isBlank(databaseName)) {
-            return Collections.emptyList();
-        }
-        MongoDatabase database = connectorInstance.getConnection().getDatabase(databaseName);
+    public List<Table> getTable(MongoConnectorInstance instance, ConnectorServiceContext context) {
         List<Table> tables = new ArrayList<>();
-        for (String collectionName : database.listCollectionNames()) {
-            if (StringUtil.startsWith(collectionName, "system.")) {
-                continue;
-            }
-            Table table = new Table();
-            table.setName(collectionName);
-            table.setType(TableTypeEnum.TABLE.getCode());
-            tables.add(table);
+        scanTables(instance, context, null, tables::add);
+        return tables;
+    }
+
+    @Override
+    public void scanTables(MongoConnectorInstance instance, ConnectorServiceContext context,
+                           String exactName, Consumer<Table> consumer) {
+        scanCollections(instance, context, exactName == null ? null : Filters.eq("name", exactName), consumer);
+    }
+
+    @Override
+    public void scanMatchingTables(MongoConnectorInstance instance, ConnectorServiceContext context,
+                                   String keyword, Consumer<Table> consumer) {
+        Bson filter = StringUtil.isBlank(keyword) ? null : Filters.regex("name", Pattern.quote(keyword), "i");
+        scanCollections(instance, context, filter, consumer);
+    }
+
+    @Override
+    public List<Table> tableBatch(MongoConnectorInstance instance, ConnectorServiceContext context,
+                                  String after, List<String> names) {
+        // listCollections 不保证排序，源端由 scanTables 持续读取同一个游标。
+        if (names == null) {
+            return null;
+        }
+        List<Table> tables = new ArrayList<>();
+        if (!names.isEmpty()) {
+            scanCollections(instance, context, collectionFilter(names), tables::add);
         }
         return tables;
+    }
+
+    static Bson collectionFilter(List<String> names) {
+        List<Pattern> patterns = names.stream().distinct()
+                .map(name -> Pattern.compile("^" + Pattern.quote(name) + "$", Pattern.CASE_INSENSITIVE))
+                .collect(Collectors.toList());
+        return Filters.in("name", patterns);
+    }
+
+    private void scanCollections(MongoConnectorInstance instance, ConnectorServiceContext context,
+                                 Bson filter, Consumer<Table> consumer) {
+        String databaseName = resolveDatabase(instance, context);
+        if (StringUtil.isBlank(databaseName)) {
+            return;
+        }
+        MongoDatabase database = instance.getConnection().getDatabase(databaseName);
+        ListCollectionNamesIterable names = database.listCollectionNames().batchSize(512);
+        if (filter != null) {
+            names.filter(filter);
+        }
+        try (MongoCursor<String> cursor = names.iterator()) {
+            while (cursor.hasNext()) {
+                String name = cursor.next();
+                if (!name.startsWith("system.")) {
+                    Table table = new Table();
+                    table.setName(name);
+                    table.setType(TableTypeEnum.TABLE.getCode());
+                    consumer.accept(table);
+                }
+            }
+        }
     }
 
     @Override

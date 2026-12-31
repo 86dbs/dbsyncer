@@ -369,7 +369,7 @@ public class TaskProfileImpl implements TaskProfile {
         if (StringUtil.isBlank(taskId)) {
             return;
         }
-        tableGroupProfile.pageScanTableGroups(taskId, ConfigConstant.PAGE_SIZE, tableGroups -> {
+        tableGroupProfile.scanSummaries(taskId, tableGroups -> {
             if (CollectionUtils.isEmpty(tableGroups)) {
                 return;
             }
@@ -389,7 +389,7 @@ public class TaskProfileImpl implements TaskProfile {
     }
 
     private void deleteTableGroupDetailMetas(String taskId) {
-        tableGroupProfile.pageScanTableGroups(taskId, ConfigConstant.PAGE_SIZE, tableGroups -> {
+        tableGroupProfile.scanSummaries(taskId, tableGroups -> {
             List<String> groupIds = tableGroups.stream().map(TableGroup::getId).collect(Collectors.toList());
             taskDetailMetaProfile.deleteMetaByTableGroupIds(groupIds);
         });

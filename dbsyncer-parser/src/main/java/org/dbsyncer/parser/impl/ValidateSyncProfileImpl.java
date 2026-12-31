@@ -117,7 +117,7 @@ public final class ValidateSyncProfileImpl extends AbstractConfigModelProfile<Va
             return;
         }
         long now = Instant.now().toEpochMilli();
-        tableGroupProfile.pageScanTableGroups(taskId, ConfigConstant.PAGE_SIZE, page -> {
+        tableGroupProfile.scanSummaries(taskId, page -> {
             if (CollectionUtils.isEmpty(page)) {
                 return;
             }

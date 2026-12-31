@@ -7,10 +7,10 @@ import org.dbsyncer.common.model.Result;
 import org.dbsyncer.common.rsa.RsaManager;
 import org.dbsyncer.common.util.CollectionUtils;
 import org.dbsyncer.common.util.StringUtil;
-import org.dbsyncer.common.util.TaskSplitUtil;
 import org.dbsyncer.connector.base.ConnectorFactory;
 import org.dbsyncer.parser.ConnectorProfile;
 import org.dbsyncer.parser.ParserComponent;
+import org.dbsyncer.parser.ParserException;
 import org.dbsyncer.parser.SystemConfigProfile;
 import org.dbsyncer.parser.model.Connector;
 import org.dbsyncer.parser.model.FieldMapping;
@@ -46,9 +46,11 @@ import org.springframework.util.Assert;
 import javax.annotation.Resource;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.Executor;
 import java.util.stream.Collectors;
 
@@ -255,40 +257,52 @@ public class ParserComponentImpl implements ParserComponent {
         List<Map> targetList = context.getTargetList();
         int total = targetList.size();
         // 单次任务
-        if (total <= batchSize) {
+        if (batchSize <= 0 || total <= batchSize) {
             return connectorFactory.writer(context);
         }
 
-        // 批量任务, 拆分
-        int taskSize = (total + batchSize - 1) / batchSize;
-        CountDownLatch latch = new CountDownLatch(taskSize);
-        TaskSplitUtil.split(targetList, batchSize, batch -> {
-            try {
-                PluginContext tmpContext = (PluginContext) context.clone();
-                tmpContext.setTargetList(batch);
-                executor.execute(() -> {
-                    try {
-                        Result w = connectorFactory.writer(tmpContext);
-                        result.addSuccessData(w.getSuccessData());
-                        result.addFailData(w.getFailData());
-                        result.getError().append(w.getError());
-                    } catch (Exception e) {
-                        logger.error(e.getMessage());
-                    } finally {
-                        latch.countDown();
-                    }
-                });
-            } catch (CloneNotSupportedException e) {
-                logger.error(e.getMessage(), e);
-                latch.countDown();
-            }
-        });
+        // 仅提交一次。即使中途提交失败，也必须等待在途写入退出才能释放上下文。
+        List<CompletableFuture<Void>> writes = new ArrayList<>();
+        Iterator<Map> rows = targetList.iterator();
         try {
-            latch.await();
-        } catch (InterruptedException e) {
-            logger.error(e.getMessage());
+            while (rows.hasNext()) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new ParserException("批量写入提交已中断");
+                }
+                List<Map> batch = new ArrayList<>(batchSize);
+                while (rows.hasNext() && batch.size() < batchSize) {
+                    batch.add(rows.next());
+                }
+                PluginContext child = (PluginContext) context.clone();
+                child.setTargetList(batch);
+                writes.add(CompletableFuture.runAsync(() -> {
+                    Result written = connectorFactory.writer(child);
+                    result.addSuccessData(written.getSuccessData());
+                    result.addFailData(written.getFailData());
+                    result.getError().append(written.getError());
+                }, executor));
+            }
+        } catch (CloneNotSupportedException | RuntimeException e) {
+            awaitWrites(writes, e);
+            throw new ParserException("提交写入批次失败", e);
+        }
+        awaitWrites(writes, null);
+        if (Thread.currentThread().isInterrupted()) {
+            throw new ParserException("等待批量写入时中断");
         }
         return result;
+    }
+
+    private void awaitWrites(List<CompletableFuture<Void>> writes, Throwable submissionFailure) {
+        try {
+            // join 等全部子批次完成并保留中断状态，异常不能作为正常写入结果返回。
+            CompletableFuture.allOf(writes.toArray(new CompletableFuture<?>[0])).join();
+        } catch (CompletionException e) {
+            if (submissionFailure == null) {
+                throw new ParserException("子批次写入失败", e.getCause());
+            }
+            submissionFailure.addSuppressed(e);
+        }
     }
 
     private void setRsaConfig(FullPluginContext context) {

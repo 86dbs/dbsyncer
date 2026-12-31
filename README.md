@@ -81,10 +81,10 @@ https://dbsyncer.cn
 ```shell
 # 社区版
 docker pull images.dbsyncer.cn/xhtb-dbs/dbsyncer:latest
-docker pull images.dbsyncer.cn/xhtb-dbs/dbsyncer:2.1.6
+docker pull images.dbsyncer.cn/xhtb-dbs/dbsyncer:2.1.7
 # 专业版
 docker pull images.dbsyncer.cn/xhtb-dbs/dbsyncer-enterprise:latest
-docker pull images.dbsyncer.cn/xhtb-dbs/dbsyncer-enterprise:2.1.6
+docker pull images.dbsyncer.cn/xhtb-dbs/dbsyncer-enterprise:2.1.7
 ```
 
 * 运行命令

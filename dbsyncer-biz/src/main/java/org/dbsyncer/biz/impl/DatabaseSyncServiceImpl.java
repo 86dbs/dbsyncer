@@ -8,6 +8,7 @@ import org.dbsyncer.biz.DatabaseSyncService;
 import org.dbsyncer.biz.GroupSearchFilter;
 import org.dbsyncer.biz.GroupService;
 import org.dbsyncer.biz.ResourceAclService;
+import org.dbsyncer.biz.TableWindow;
 import org.dbsyncer.biz.enums.ResourceAclActionEnum;
 import org.dbsyncer.biz.UserConfigService;
 import org.dbsyncer.biz.model.TableProgressBundle;
@@ -69,8 +70,10 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 /**
@@ -106,6 +109,7 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
     @Resource
     private ConnectorFactory connectorFactory;
 
+
     @Resource
     private SnowflakeIdWorker snowflakeIdWorker;
 
@@ -122,10 +126,17 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
     private ResourceAclService resourceAclService;
 
     @Override
+    public String getTaskName(String id) {
+        DatabaseSyncTask task = databaseSyncProfile.get(id);
+        Assert.notNull(task, "任务不存在");
+        return task.getName();
+    }
+
+    @Override
     public DatabaseSyncTaskVO get(String id) {
         DatabaseSyncTask task = databaseSyncProfile.get(id);
         Assert.notNull(task, "任务不存在");
-        return convertTask2Vo(task);
+        return convertTask2Vo(task, true);
     }
 
     @Override
@@ -149,7 +160,7 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
         // 任务需先落库（含任务级 Meta）才能按 taskId 建连与写 table_group；失败则整单回滚
         String taskId = databaseSyncProfile.add(task);
         try {
-            tableGroupProfile.addTableGroupBatch(buildTableGroups(taskId, mappings));
+            buildTableGroups(taskId, mappings, tableGroupProfile::addTableGroupBatch);
         } catch (Exception e) {
             try {
                 databaseSyncProfile.delete(taskId);
@@ -181,18 +192,17 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
         normalizeAndSortMappings(mappings);
         validateMappingConnectors(mappings);
         validateTableMappings(mappings);
+        // 校验或写入失败时保留运行中的配置缓存。
+        task = JsonUtil.jsonToObj(JsonUtil.objToJson(task), DatabaseSyncTask.class);
         fillTaskOnEdit(task, params);
         task.setDatabaseMappings(toPersistMappings(mappings));
-        // 先物化新映射（连库读元数据），失败则不碰旧 table_group
-        List<TableGroup> newGroups = buildTableGroups(id, mappings);
-        List<TableGroup> oldGroups = new ArrayList<>();
-        tableGroupProfile.pageScanTableGroups(id, ConfigConstant.PAGE_SIZE, oldGroups::addAll);
-        try {
-            tableGroupProfile.removeTableGroupsByTaskId(id);
-            tableGroupProfile.addTableGroupBatch(newGroups);
-        } catch (Exception e) {
-            restoreTableGroups(id, oldGroups);
-            throw new BizException(e.getMessage(), e);
+        // 新旧配置都完整写入快照后再替换，避免元数据校验失败时破坏原任务。
+        try (TableGroupSpool replacement = new TableGroupSpool(); TableGroupSpool original = new TableGroupSpool()) {
+            buildTableGroups(id, mappings, page -> page.forEach(replacement::append));
+            replacement.finish();
+            tableGroupProfile.scanTask(id, tableGroupProfile.getTableGroupCount(id), original::append);
+            original.finish();
+            replaceWithRollback(id, replacement, original);
         }
         // 映射落库成功后再清运行结果与任务级 Meta，避免写失败留下半残任务
         databaseSyncProfile.clearRunData(id);
@@ -287,21 +297,16 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
         List<DatabaseSyncTaskVO> list = new ArrayList<>();
         data.forEach(item -> {
             DatabaseSyncTask task = item;
-            DatabaseSyncTaskVO vo = convertTask2Vo(task);
+            DatabaseSyncTaskVO vo = convertTask2Vo(task, !Boolean.parseBoolean(params.get("summaryOnly")));
             if (vo != null) {
                 int tableCount = tableGroupProfile.getTableGroupCount(task.getId());
                 Meta taskMeta = taskMetaProfile.getMeta(task.getId());
                 boolean roundDone = taskMeta != null && DatabaseSyncProgressUtil.isRoundDone(taskMeta.getState());
-                TableProgressBundle progressBundle = collectTableProgressBundle(task.getId());
-                vo.setProgress(DatabaseSyncProgressUtil.calculateProgressPercent(
-                        task, tableCount, roundDone,
-                        progressBundle.getSnapshots(), progressBundle.getSyncedRowsPerTable(),
-                        progressBundle.getSourceTotalPerTable()));
+                TableProgressBundle progressBundle = collectTableProgressBundle(task, tableCount);
+                vo.setProgress(progressBundle.progress(roundDone));
                 vo.setTotalTableCount(tableCount);
-                vo.setCompletedTableCount(DatabaseSyncProgressUtil.countCompletedTables(
-                        task, tableCount, roundDone, progressBundle.getSnapshots()));
-                vo.setSchemaCompletedCount(DatabaseSyncProgressUtil.countSchemaDoneTables(
-                        progressBundle.getSnapshots()));
+                vo.setCompletedTableCount(progressBundle.completed(roundDone));
+                vo.setSchemaCompletedCount(progressBundle.getSchemaDone());
                 vo.setSyncedRows(progressBundle.sumSyncedRows());
                 vo.setSourceTotal(progressBundle.sumSourceTotal());
                 vo.setErrorCount(0L);
@@ -366,32 +371,31 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
         try {
             connectorFactory.connect(previewInstanceId, connector.getConfig(), database, schema);
             ConnectorInstance connectorInstance = connectorFactory.connect(previewInstanceId);
-            List<Table> tables = connectorFactory.getTables(connectorInstance, context);
-            if (CollectionUtils.isEmpty(tables)) {
-                return TablePreviewVO.of(Collections.emptyList(), 0, String.valueOf(offset), limit);
-            }
-            if (StringUtil.isNotBlank(searchKey)) {
-                String key = searchKey.toUpperCase();
-                tables = tables.stream()
-                        .filter(t -> t.getName() != null && t.getName().toUpperCase().contains(key))
-                        .collect(Collectors.toList());
-            }
-            // 追加表映射时排除已添加源表，避免分页偏移在排除后错位并触发前端连续空翻页
             Set<String> excludeTables = parseExcludeTables(params.get("excludeTablesJson"));
-            if (!CollectionUtils.isEmpty(excludeTables)) {
-                tables = tables.stream()
-                        .filter(t -> t.getName() == null || !excludeTables.contains(t.getName()))
-                        .collect(Collectors.toList());
-            }
-            tables.sort(Comparator.comparing(Table::getName, String.CASE_INSENSITIVE_ORDER));
-            int realTotal = tables.size();
+            String keyword = searchKey.toUpperCase(Locale.ROOT);
             Map<String, Integer> typeCounts = new HashMap<>(4);
-            for (Table table : tables) {
-                String type = table.getType() != null ? table.getType() : TableTypeEnum.TABLE.getCode();
-                typeCounts.merge(type.toUpperCase(), 1, Integer::sum);
-            }
-            List<Table> pageRows = tables.stream().skip(offset).limit(limit).collect(Collectors.toList());
-            TablePreviewVO result = TablePreviewVO.of(pageRows, realTotal, String.valueOf(offset), limit);
+            int pageSize = Math.min(limit, ConfigConstant.PAGE_SIZE);
+            TableWindow window = new TableWindow();
+            List<Table> rows = window.read(offset, pageSize, current -> {
+                Consumer<Table> collect = table -> {
+                    String name = table.getName();
+                    String upper = name.toUpperCase(Locale.ROOT);
+                    if (!upper.contains(keyword) || excludeTables.contains(name)) {
+                        return;
+                    }
+                    String type = StringUtil.getIfBlank(table.getType(), TableTypeEnum.TABLE.getCode());
+                    if (current.isFirstScan()) {
+                        typeCounts.merge(type.toUpperCase(Locale.ROOT), 1, Integer::sum);
+                    }
+                    Table item = new Table();
+                    item.setName(name);
+                    item.setType(type);
+                    current.add(upper + '\0' + name, item);
+                };
+                connectorFactory.getConnectorService(connectorInstance.getConfig())
+                        .scanMatchingTables(connectorInstance, context, keyword, collect);
+            });
+            TablePreviewVO result = TablePreviewVO.of(rows, (int) window.getTotal(), String.valueOf(offset), pageSize);
             result.setTypeCounts(typeCounts);
             return result;
         } finally {
@@ -502,24 +506,23 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
         task.setOverwriteData(task.isEnableCopyData() && StringUtil.isNotBlank(params.get("overwriteData")));
     }
 
-    /**
-     * 编辑失败时恢复旧 table_group，避免任务无表映射。
-     * 运行历史分表在映射写成功后才清理，此处仍可保留旧明细。
-     */
-    private void restoreTableGroups(String taskId, List<TableGroup> oldGroups) {
+    private void replaceWithRollback(String id, TableGroupSpool replacement, TableGroupSpool original) {
         try {
-            tableGroupProfile.removeTableGroupsByTaskId(taskId);
-        } catch (Exception cleanupEx) {
-            logger.error("编辑失败回滚：清理残留 table_group 失败: taskId={}", taskId, cleanupEx);
+            replaceGroups(id, replacement);
+        } catch (Exception e) {
+            try {
+                replaceGroups(id, original);
+            } catch (Exception rollback) {
+                e.addSuppressed(rollback);
+                logger.error("整库编辑回滚失败：{}", id, rollback);
+            }
+            throw new BizException(e.getMessage(), e);
         }
-        if (CollectionUtils.isEmpty(oldGroups)) {
-            return;
-        }
-        try {
-            tableGroupProfile.addTableGroupBatch(oldGroups);
-        } catch (Exception restoreEx) {
-            logger.error("编辑失败回滚：恢复旧 table_group 失败: taskId={}", taskId, restoreEx);
-        }
+    }
+
+    private void replaceGroups(String taskId, TableGroupSpool groups) {
+        tableGroupProfile.removeTableGroupsByTaskId(taskId);
+        groups.replay(tableGroupProfile::addTableGroupBatch);
     }
 
     private void validateMappingConnectors(List<? extends DatabaseMapping> mappings) {
@@ -558,14 +561,11 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
         }
     }
 
-    private DatabaseSyncTaskVO convertTask2Vo(DatabaseSyncTask task) {
+    private DatabaseSyncTaskVO convertTask2Vo(DatabaseSyncTask task, boolean details) {
         if (task == null) {
             return null;
         }
-        List<TableGroup> tableGroups = new ArrayList<>();
-        tableGroupProfile.pageScanTableGroups(task.getId(), ConfigConstant.PAGE_SIZE, tableGroups::addAll);
-        List<DatabaseMappingVO> mappingViews = buildDatabaseMappingVo(
-                DatabaseSyncMappingUtil.sortByIndex(task.getDatabaseMappings()), tableGroups);
+        List<DatabaseMappingVO> mappingViews = buildDatabaseMappingVo(task, details);
         DatabaseMappingVO first = CollectionUtils.isEmpty(mappingViews) ? null : mappingViews.get(0);
         Connector source = first == null ? null : connectorProfile.getConnector(first.getSourceConnectorId());
         Connector target = first == null ? null : connectorProfile.getConnector(first.getTargetConnectorId());
@@ -580,10 +580,9 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
     /**
      * 汇总各表明细快照与行级样本（同序），供列表按表等权计算进度。
      */
-    private TableProgressBundle collectTableProgressBundle(String taskId) {
-        TableProgressBundle bundle = new TableProgressBundle();
-        Map<String, Long> sourceTotalById = new HashMap<>();
-        tableGroupProfile.pageScanTableGroups(taskId, ConfigConstant.PAGE_SIZE, page -> {
+    private TableProgressBundle collectTableProgressBundle(DatabaseSyncTask task, int tableCount) {
+        TableProgressBundle bundle = new TableProgressBundle(task, tableCount);
+        tableGroupProfile.scanSummaries(task.getId(), page -> {
             if (CollectionUtils.isEmpty(page)) {
                 return;
             }
@@ -591,13 +590,6 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
             Map<String, Meta> metaMap = taskMetaProfile.getDetailMetaMap(ids);
             for (TableGroup tableGroup : page) {
                 if (tableGroup == null || StringUtil.isBlank(tableGroup.getId())) {
-                    continue;
-                }
-                if (tableGroup.getSourceTotal() > 0) {
-                    sourceTotalById.put(tableGroup.getId(), tableGroup.getSourceTotal());
-                }
-                if (StringUtil.isBlank(tableGroup.getId())) {
-                    bundle.addTable(null, 0L, 0L);
                     continue;
                 }
                 Meta meta = metaMap == null ? null : metaMap.get(tableGroup.getId());
@@ -610,8 +602,7 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
                     fromSnap = Math.max(0L, dts.getSuccessTotal()) + Math.max(0L, dts.getFailTotal());
                 }
                 long synced = Math.max(fromMeta, fromSnap);
-                Long sourceTotal = sourceTotalById.get(tableGroup.getId());
-                bundle.addTable(snapshot, synced, sourceTotal == null ? 0L : sourceTotal);
+                bundle.addTable(snapshot, synced, tableGroup.getSourceTotal());
             }
         });
         return bundle;
@@ -624,53 +615,37 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
     /**
      * 将 table_group 按库键挂到库映射 VO 的 tableMappings（编辑页回显）。
      */
-    private List<DatabaseMappingVO> buildDatabaseMappingVo(List<DatabaseMapping> mappings, List<TableGroup> tableGroups) {
-        if (CollectionUtils.isEmpty(mappings)) {
-            return new ArrayList<>();
-        }
-        Map<String, List<TableGroup>> groupsByKey = new HashMap<>();
-        if (!CollectionUtils.isEmpty(tableGroups)) {
-            for (TableGroup group : tableGroups) {
-                if (group == null) {
-                    continue;
-                }
-                groupsByKey.computeIfAbsent(group.buildDatabaseMappingKey(), k -> new ArrayList<>()).add(group);
+    private List<DatabaseMappingVO> buildDatabaseMappingVo(DatabaseSyncTask task, boolean details) {
+        List<DatabaseMappingVO> result = new ArrayList<>();
+        Map<String, List<TableMapping>> tables = new HashMap<>();
+        for (DatabaseMapping mapping : DatabaseSyncMappingUtil.sortByIndex(task.getDatabaseMappings())) {
+            if (mapping != null) {
+                DatabaseMappingVO vo = DatabaseMappingVO.from(mapping);
+                vo.setTableMappings(tables.computeIfAbsent(mapping.buildDatabaseMappingKey(), k -> new ArrayList<>()));
+                result.add(vo);
             }
         }
-        List<DatabaseMappingVO> result = new ArrayList<>(mappings.size());
-        for (DatabaseMapping src : mappings) {
-            if (src == null) {
-                continue;
-            }
-            DatabaseMappingVO vo = DatabaseMappingVO.from(src);
-            List<TableMapping> tableMappings = new ArrayList<>();
-            List<TableGroup> groups = groupsByKey.getOrDefault(src.buildDatabaseMappingKey(), Collections.emptyList());
-            groups.stream().sorted(Comparator.comparingInt(TableGroup::getIndex)).forEach(group -> {
-                Table sourceTable = group.getSourceTable();
-                Table targetTable = group.getTargetTable();
-                if (sourceTable != null && targetTable != null) {
-                    tableMappings.add(DatabaseSyncMappingUtil.toTableMapping(
-                            sourceTable.getName(), targetTable.getName(), group.getIndex()));
+        if (details && !tables.isEmpty()) {
+            tableGroupProfile.scanSummaries(task.getId(), page -> {
+                for (TableGroup group : page) {
+                    List<TableMapping> target = tables.get(group.buildDatabaseMappingKey());
+                    if (target != null) {
+                        target.add(DatabaseSyncMappingUtil.toTableMapping(group.getSourceTable().getName(),
+                                group.getTargetTable().getName(), group.getIndex()));
+                    }
                 }
             });
-            vo.setTableMappings(tableMappings);
-            result.add(vo);
+            tables.values().forEach(Collections::reverse);
         }
         return result;
     }
 
-    /**
-     * 按库映射物化 table_group（连源端读表元数据），不落库。
-     */
-    private List<TableGroup> buildTableGroups(String taskId, List<DatabaseMappingVO> mappings) {
-        if (StringUtil.isBlank(taskId) || CollectionUtils.isEmpty(mappings)) {
-            return Collections.emptyList();
-        }
-        List<TableGroup> groups = new ArrayList<>();
+    /** 按库映射顺序分批读取源表元数据，保持跨批次排序号连续。 */
+    private void buildTableGroups(String taskId, List<DatabaseMappingVO> mappings, Consumer<List<TableGroup>> consumer) {
         int sortIndex = 0;
         long now = Instant.now().toEpochMilli();
         for (DatabaseMappingVO mapping : mappings) {
-            List<TableMapping> tableMappings = mapping.getSortedTableMappings();
+            List<TableMapping> tableMappings = mapping.getTableMappings();
             if (CollectionUtils.isEmpty(tableMappings)) {
                 continue;
             }
@@ -685,36 +660,41 @@ public class DatabaseSyncServiceImpl extends BaseServiceImpl implements Database
                     mapping.getSourceSchema()
             );
 
-            List<String> sourceNames = tableMappings.stream().map(TableMapping::getSourceTable).collect(Collectors.toList());
-            Map<String, Table> sourceMetaMap = loadMetaTableMap(taskId, mapping, sourceNames);
+            for (int start = 0; start < tableMappings.size(); start += ManualBatch.SIZE) {
+                int end = Math.min(start + ManualBatch.SIZE, tableMappings.size());
+                List<TableMapping> batch = tableMappings.subList(start, end);
+                List<TableGroup> groups = new ArrayList<>(batch.size());
+                List<String> sourceNames = batch.stream().map(TableMapping::getSourceTable).collect(Collectors.toList());
+                Map<String, Table> sourceMetaMap = loadMetaTableMap(taskId, mapping, sourceNames);
 
-            for (TableMapping tableMapping : tableMappings) {
-                Table sourceTable = sourceMetaMap.get(tableMapping.getSourceTable());
-                if (sourceTable == null) {
-                    throw new BizException(String.format("源表 [%s] 不存在或无法读取元数据", tableMapping.getSourceTable()));
+                for (TableMapping tableMapping : batch) {
+                    Table sourceTable = sourceMetaMap.get(tableMapping.getSourceTable());
+                    if (sourceTable == null) {
+                        throw new BizException(String.format("源表 [%s] 不存在或无法读取元数据", tableMapping.getSourceTable()));
+                    }
+                    sortIndex++;
+                    TableGroup group = new TableGroup();
+                    group.setId(String.valueOf(snowflakeIdWorker.nextId()));
+                    group.setTaskId(taskId);
+                    group.setIndex(sortIndex);
+                    group.setSourceConnectorId(mapping.getSourceConnectorId());
+                    group.setTargetConnectorId(mapping.getTargetConnectorId());
+                    group.setSourceDatabase(StringUtil.getIfBlank(mapping.getSourceDatabase(), StringUtil.EMPTY));
+                    group.setTargetDatabase(StringUtil.getIfBlank(mapping.getTargetDatabase(), StringUtil.EMPTY));
+                    group.setSourceSchema(StringUtil.getIfBlank(mapping.getSourceSchema(), StringUtil.EMPTY));
+                    group.setTargetSchema(StringUtil.getIfBlank(mapping.getTargetSchema(), StringUtil.EMPTY));
+                    group.setSourceTable(sourceTable);
+                    Table targetTable = new Table();
+                    targetTable.setName(tableMapping.getTargetTable());
+                    targetTable.setType(TableTypeEnum.TABLE.getCode());
+                    group.setTargetTable(targetTable);
+                    group.setCreateTime(now);
+                    group.setUpdateTime(now);
+                    groups.add(group);
                 }
-                sortIndex++;
-                TableGroup group = new TableGroup();
-                group.setId(String.valueOf(snowflakeIdWorker.nextId()));
-                group.setTaskId(taskId);
-                group.setIndex(sortIndex);
-                group.setSourceConnectorId(mapping.getSourceConnectorId());
-                group.setTargetConnectorId(mapping.getTargetConnectorId());
-                group.setSourceDatabase(StringUtil.getIfBlank(mapping.getSourceDatabase(), StringUtil.EMPTY));
-                group.setTargetDatabase(StringUtil.getIfBlank(mapping.getTargetDatabase(), StringUtil.EMPTY));
-                group.setSourceSchema(StringUtil.getIfBlank(mapping.getSourceSchema(), StringUtil.EMPTY));
-                group.setTargetSchema(StringUtil.getIfBlank(mapping.getTargetSchema(), StringUtil.EMPTY));
-                group.setSourceTable(sourceTable);
-                Table targetTable = new Table();
-                targetTable.setName(tableMapping.getTargetTable());
-                targetTable.setType(TableTypeEnum.TABLE.getCode());
-                group.setTargetTable(targetTable);
-                group.setCreateTime(now);
-                group.setUpdateTime(now);
-                groups.add(group);
+                consumer.accept(groups);
             }
         }
-        return groups;
     }
 
     public Map<String, Table> loadMetaTableMap(String taskId, DatabaseMappingVO ctx, List<String> tableNames) {

@@ -259,9 +259,10 @@
         function mergeRemoteData(items, replace) {
             const source = Array.isArray(items) ? items : [];
             if (replace) {
-                config.data = [];
+                const selected = new Set(selectedValues);
+                config.data = config.data.filter(item => selected.has(item.value));
             }
-            const map = {};
+            const map = Object.create(null);
             config.data.forEach(function(item) {
                 map[item.value] = item;
             });

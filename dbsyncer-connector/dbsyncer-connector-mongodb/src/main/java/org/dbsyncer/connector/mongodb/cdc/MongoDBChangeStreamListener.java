@@ -4,9 +4,11 @@
 package org.dbsyncer.connector.mongodb.cdc;
 
 import com.mongodb.MongoCommandException;
+import com.mongodb.client.ChangeStreamIterable;
 import com.mongodb.client.MongoChangeStreamCursor;
 import com.mongodb.client.MongoClient;
 import com.mongodb.client.MongoCollection;
+import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.model.changestream.ChangeStreamDocument;
 import com.mongodb.client.model.changestream.FullDocument;
 import org.bson.BsonDocument;
@@ -49,9 +51,22 @@ public final class MongoDBChangeStreamListener extends AbstractListener<MongoCon
 
     private final Logger logger = LoggerFactory.getLogger(getClass());
 
+    private static final int DATABASE_THRESHOLD = 128;
+    private static final String DATABASE_TOKEN = "mongodb.database.resumeToken";
+    private final DatabaseCheckpoint checkpoint = new DatabaseCheckpoint();
+    private volatile boolean databaseStream;
     private final List<CollectionWatcher> watchers = new ArrayList<>();
     private volatile boolean connected;
     private Worker worker;
+
+    private boolean useDatabaseStream() {
+        if (StringUtil.isNotBlank(snapshot.get(DATABASE_TOKEN))) {
+            return true;
+        }
+        // 集合位点不等价于库级位点，已有任务继续按原集合恢复。
+        return filterTable.size() > DATABASE_THRESHOLD
+                && snapshot.keySet().stream().noneMatch(key -> key.startsWith(MongoDBConstant.RESUME_TOKEN_PREFIX));
+    }
 
     @Override
     public void start() {
@@ -61,16 +76,13 @@ public final class MongoDBChangeStreamListener extends AbstractListener<MongoCon
         MongoConnectorInstance instance = getConnectorInstance();
         String databaseName = resolveDatabaseName();
         try {
-            for (String collectionName : filterTable) {
-                Table table = findSourceTable(collectionName);
-                if (table == null) {
-                    logger.warn("未找到集合 {} 的表映射，跳过 Change Stream 订阅", collectionName);
-                    continue;
+            databaseStream = useDatabaseStream();
+            if (databaseStream) {
+                subscribe(instance.getConnection(), databaseName, null);
+            } else {
+                for (String collectionName : filterTable) {
+                    subscribe(instance.getConnection(), databaseName, collectionName);
                 }
-                CollectionWatcher watcher = new CollectionWatcher(databaseName, collectionName, table);
-                watcher.open(instance.getConnection(), snapshot);
-                watchers.add(watcher);
-                logger.info("MongoDB Change Stream 已订阅库 {} 集合 {}", databaseName, collectionName);
             }
             if (watchers.isEmpty()) {
                 throw new MongoDBException("没有可订阅的 MongoDB 集合");
@@ -86,6 +98,12 @@ public final class MongoDBChangeStreamListener extends AbstractListener<MongoCon
             close();
             throw new MongoDBException("启动 MongoDB Change Stream 监听器失败: " + e.getMessage(), e);
         }
+    }
+
+    private void subscribe(MongoClient client, String database, String collection) {
+        CollectionWatcher watcher = new CollectionWatcher(database, collection);
+        watcher.open(client, snapshot);
+        watchers.add(watcher);
     }
 
     @Override
@@ -117,11 +135,20 @@ public final class MongoDBChangeStreamListener extends AbstractListener<MongoCon
         }
         MongoConnectorInstance instance = getConnectorInstance();
         String databaseName = resolveDatabaseName();
+        if (useDatabaseStream()) {
+            try (MongoChangeStreamCursor<ChangeStreamDocument<Document>> cursor =
+                         instance.getConnection().getDatabase(databaseName).watch().cursor()) {
+                BsonDocument token = cursor.getResumeToken();
+                if (token == null) {
+                    throw new MongoDBException("无法获取 MongoDB 库级位点，已停止全量初始化");
+                }
+                snapshot.put(DATABASE_TOKEN, token.toJson());
+                forceFlushEvent();
+                return Collections.singletonMap(DATABASE_TOKEN, token.toJson());
+            }
+        }
         Map<String, String> captured = new HashMap<>();
         for (String collectionName : filterTable) {
-            if (findSourceTable(collectionName) == null) {
-                continue;
-            }
             try {
                 String resumeToken = openResumeToken(instance.getConnection(), databaseName, collectionName);
                 if (StringUtil.isNotBlank(resumeToken)) {
@@ -140,11 +167,26 @@ public final class MongoDBChangeStreamListener extends AbstractListener<MongoCon
     }
 
     @Override
-    public void refreshEvent(ChangedOffset offset) {
+    public synchronized void refreshEvent(ChangedOffset offset) {
         if (offset == null || StringUtil.isBlank(offset.getNextFileName()) || offset.getPosition() == null) {
             return;
         }
-        snapshot.put(resumeKey(offset.getNextFileName()), String.valueOf(offset.getPosition()));
+        String token = String.valueOf(offset.getPosition());
+        if (databaseStream) {
+            String committed = checkpoint.acknowledge(token, offset.getSeq() > 0);
+            if (committed != null) {
+                snapshot.put(DATABASE_TOKEN, committed);
+            }
+        } else {
+            snapshot.put(resumeKey(offset.getNextFileName()), token);
+        }
+    }
+
+    // 只在没有未确认事件时记录空批次的后置位点，避免空闲集合长期停留在过期位点。
+    private synchronized void recordIdleToken(BsonDocument token) {
+        if (token != null && checkpoint.empty()) {
+            snapshot.put(DATABASE_TOKEN, token.toJson());
+        }
     }
 
     private String openResumeToken(MongoClient client, String databaseName, String collectionName) {
@@ -155,18 +197,6 @@ public final class MongoDBChangeStreamListener extends AbstractListener<MongoCon
         } catch (MongoCommandException e) {
             throw new MongoDBException("Change Stream 需要 MongoDB 副本集或分片集群: " + e.getMessage(), e);
         }
-    }
-
-    private Table findSourceTable(String collectionName) {
-        if (CollectionUtils.isEmpty(sourceTable)) {
-            return null;
-        }
-        for (Table table : sourceTable) {
-            if (StringUtil.equals(table.getName(), collectionName)) {
-                return table;
-            }
-        }
-        return null;
     }
 
     private String resolveDatabaseName() {
@@ -203,6 +233,20 @@ public final class MongoDBChangeStreamListener extends AbstractListener<MongoCon
         if (operation == null) {
             return;
         }
+        String collection = watcher.collectionName;
+        if (databaseStream) {
+            if (change.getNamespace() == null || !filterTable.contains(change.getNamespace().getCollectionName())) {
+                return;
+            }
+            collection = change.getNamespace().getCollectionName();
+            if (!enabled(operation)) {
+                return;
+            }
+        }
+        Table table = findSourceTable(collection);
+        if (table == null) {
+            return;
+        }
         Document document = change.getFullDocument();
         if (document == null && change.getDocumentKey() != null) {
             document = Document.parse(change.getDocumentKey().toJson());
@@ -211,15 +255,26 @@ public final class MongoDBChangeStreamListener extends AbstractListener<MongoCon
             return;
         }
         Map<String, Object> rowMap = MongoUtil.toMap(document);
-        List<Object> rowData = mapToRowList(watcher.table.getColumn(), rowMap);
+        List<Object> rowData = mapToRowList(table.getColumn(), rowMap);
         BsonDocument resumeToken = change.getResumeToken();
         String resumeTokenJson = resumeToken.toJson();
-        if (StringUtil.isNotBlank(resumeTokenJson)) {
-            snapshot.put(resumeKey(watcher.collectionName), resumeTokenJson);
+        if (databaseStream) {
+            checkpoint.register(resumeTokenJson, collection);
+        } else if (StringUtil.isNotBlank(resumeTokenJson)) {
+            snapshot.put(resumeKey(collection), resumeTokenJson);
         }
-        RowChangedEvent event = new RowChangedEvent(watcher.table.getName(), operation, rowData,
-                watcher.collectionName, resumeTokenJson);
-        trySendEvent(event);
+        trySendEvent(new RowChangedEvent(table.getName(), operation, rowData, collection, resumeTokenJson));
+    }
+
+    private boolean enabled(String operation) {
+        switch (operation) {
+            case ConnectorConstant.OPERTION_INSERT:
+                return listenerConfig.isEnableInsert();
+            case ConnectorConstant.OPERTION_UPDATE:
+                return listenerConfig.isEnableUpdate();
+            default:
+                return listenerConfig.isEnableDelete();
+        }
     }
 
     private List<Object> mapToRowList(List<Field> columns, Map<String, Object> rowMap) {
@@ -275,11 +330,14 @@ public final class MongoDBChangeStreamListener extends AbstractListener<MongoCon
 
         private boolean pollChange(CollectionWatcher watcher) {
             MongoChangeStreamCursor<ChangeStreamDocument<Document>> cursor = watcher.cursor;
-            if (cursor == null) {
+            if (cursor == null || (databaseStream && checkpoint.full())) {
                 return false;
             }
             ChangeStreamDocument<Document> change = cursor.tryNext();
             if (change == null) {
+                if (databaseStream) {
+                    recordIdleToken(cursor.getResumeToken());
+                }
                 return false;
             }
             processChange(watcher, change);
@@ -291,27 +349,29 @@ public final class MongoDBChangeStreamListener extends AbstractListener<MongoCon
 
         private final String databaseName;
         private final String collectionName;
-        private final Table table;
         private MongoChangeStreamCursor<ChangeStreamDocument<Document>> cursor;
 
-        CollectionWatcher(String databaseName, String collectionName, Table table) {
+        CollectionWatcher(String databaseName, String collectionName) {
             this.databaseName = databaseName;
             this.collectionName = collectionName;
-            this.table = table;
         }
 
         void open(MongoClient client, Map<String, String> snapshot) {
-            MongoCollection<Document> collection = client.getDatabase(databaseName).getCollection(collectionName);
             try {
-                com.mongodb.client.ChangeStreamIterable<Document> iterable = collection.watch()
-                        .fullDocument(FullDocument.UPDATE_LOOKUP)
-                        .batchSize(100);
-                String resumeToken = snapshot.get(MongoDBConstant.RESUME_TOKEN_PREFIX + collectionName);
+                MongoDatabase database = client.getDatabase(databaseName);
+                ChangeStreamIterable<Document> iterable = collectionName == null
+                        ? database.watch() : database.getCollection(collectionName).watch();
+                iterable = iterable.fullDocument(FullDocument.UPDATE_LOOKUP).batchSize(100);
+                String resumeToken = snapshot.get(collectionName == null ? DATABASE_TOKEN
+                        : MongoDBConstant.RESUME_TOKEN_PREFIX + collectionName);
                 if (StringUtil.isNotBlank(resumeToken)) {
                     iterable = iterable.resumeAfter(BsonDocument.parse(resumeToken));
                 }
                 cursor = iterable.cursor();
             } catch (MongoCommandException e) {
+                if (collectionName == null && e.getErrorCode() == 13) {
+                    throw new MongoDBException("MongoDB 库级 Change Stream 需要目标监听库的读取和 changeStream 权限：" + databaseName, e);
+                }
                 throw new MongoDBException("Change Stream 需要 MongoDB 副本集或分片集群: " + e.getMessage(), e);
             }
         }

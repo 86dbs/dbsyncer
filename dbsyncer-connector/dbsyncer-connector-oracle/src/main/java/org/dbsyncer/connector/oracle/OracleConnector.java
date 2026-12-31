@@ -13,6 +13,8 @@ import org.dbsyncer.sdk.config.DDLConfig;
 import org.dbsyncer.sdk.config.DatabaseConfig;
 import org.dbsyncer.sdk.config.SqlBuilderConfig;
 import org.dbsyncer.sdk.connector.ConfigValidator;
+import org.dbsyncer.sdk.connector.ConnectorServiceContext;
+import org.dbsyncer.sdk.connector.database.CatalogQuery;
 import org.dbsyncer.sdk.connector.database.AbstractDatabaseConnector;
 import org.dbsyncer.sdk.connector.database.Database;
 import org.dbsyncer.sdk.connector.database.DatabaseConnectorInstance;
@@ -449,6 +451,16 @@ public class OracleConnector extends AbstractDatabaseConnector {
     @Override
     protected String getCatalog(String database, Connection connection) {
         return null;
+    }
+
+    @Override
+    protected CatalogQuery catalogQuery(Connection connection, ConnectorServiceContext context) throws SQLException {
+        String owner = getSchema(context.getSchema(), connection);
+        // 物化视图在 ALL_OBJECTS 中可能同时存在同名的 TABLE 记录。
+        return StringUtil.isBlank(owner) ? null : new CatalogQuery(
+                "SELECT object_name AS table_name, MIN(object_type) AS table_type FROM all_objects"
+                        + " WHERE owner = ? AND object_type IN ('TABLE','VIEW','MATERIALIZED VIEW')"
+                        + " GROUP BY object_name", owner, CatalogQuery.Dialect.ORACLE);
     }
 
     @Override

@@ -17,6 +17,7 @@ import org.dbsyncer.sdk.connector.ConfigValidator;
 import org.dbsyncer.sdk.connector.ConnectorInstance;
 import org.dbsyncer.sdk.connector.ConnectorServiceContext;
 import org.dbsyncer.sdk.connector.database.AbstractDatabaseConnector;
+import org.dbsyncer.sdk.connector.database.CatalogQuery;
 import org.dbsyncer.sdk.connector.database.Database;
 import org.dbsyncer.sdk.connector.database.DatabaseConnectorInstance;
 import org.dbsyncer.sdk.constant.ConnectorConstant;
@@ -36,6 +37,7 @@ import org.dbsyncer.sdk.schema.SchemaResolver;
 import org.dbsyncer.sdk.util.PrimaryKeyUtil;
 
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.sql.Types;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -44,6 +46,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -60,7 +63,7 @@ public final class ClickHouseConnector extends AbstractDatabaseConnector {
                     "system", "information_schema", "INFORMATION_SCHEMA", "_temporary_and_external_tables")
             .collect(Collectors.toSet());
 
-    private static final String QUERY_TABLES = "SELECT name, engine FROM system.tables WHERE database = ? ORDER BY name";
+    private static final String QUERY_TABLES = "SELECT name, engine FROM system.tables WHERE database = ?";
 
     private static final String QUERY_COLUMNS = "SELECT name, type, numeric_precision, numeric_scale, is_in_primary_key, is_in_sorting_key "
             + "FROM system.columns WHERE database = ? AND table = ? ORDER BY position";
@@ -257,29 +260,22 @@ public final class ClickHouseConnector extends AbstractDatabaseConnector {
     }
 
     @Override
-    public List<Table> getTable(DatabaseConnectorInstance connectorInstance, ConnectorServiceContext context) {
-        String database = StringUtil.getIfBlank(context.getSchema(), context.getCatalog());
-        if (StringUtil.isBlank(database)) {
-            return Collections.emptyList();
+    protected CatalogQuery catalogQuery(Connection connection, ConnectorServiceContext context) throws SQLException {
+        String owner = StringUtil.getIfBlank(context.getSchema(), context.getCatalog());
+        return StringUtil.isBlank(owner) ? null : new CatalogQuery("SELECT name AS table_name, CASE engine"
+                + " WHEN 'View' THEN 'VIEW' WHEN 'MaterializedView' THEN 'MATERIALIZED VIEW'"
+                + " ELSE 'TABLE' END AS table_type FROM system.tables WHERE database = ?", owner, CatalogQuery.Dialect.CLICKHOUSE);
+    }
+
+    @Override
+    protected void scanTableRows(Connection connection, ConnectorServiceContext context, String exactName,
+                                 Consumer<Table> consumer) throws SQLException {
+        String owner = StringUtil.getIfBlank(context.getSchema(), context.getCatalog());
+        if (StringUtil.isBlank(owner)) {
+            return;
         }
-        return connectorInstance.execute(databaseTemplate -> {
-            List<Map<String, Object>> rows = databaseTemplate.queryForList(QUERY_TABLES, database);
-            if (CollectionUtils.isEmpty(rows)) {
-                return Collections.emptyList();
-            }
-            List<Table> tables = new ArrayList<>(rows.size());
-            for (Map<String, Object> row : rows) {
-                Object nameValue = row.get("name");
-                if (nameValue == null) {
-                    continue;
-                }
-                Table table = new Table();
-                table.setName(String.valueOf(nameValue));
-                table.setType(resolveTableType(row.get("engine")));
-                tables.add(table);
-            }
-            return tables;
-        });
+        String sql = QUERY_TABLES + (exactName == null ? "" : " AND name = ?");
+        scanCatalogQuery(connection, sql, owner, exactName, this::resolveTableType, consumer);
     }
 
     @Override

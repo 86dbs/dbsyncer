@@ -2,7 +2,9 @@ package org.dbsyncer.parser.model;
 
 import org.dbsyncer.common.util.StringUtil;
 import org.dbsyncer.parser.flush.BufferResponse;
+import org.dbsyncer.sdk.model.ChangedOffset;
 
+import java.util.ArrayList;
 import java.util.LinkedList;
 import java.util.List;
 
@@ -16,6 +18,23 @@ public class WriterResponse extends AbstractWriter implements BufferResponse {
     private final List<List<Object>> dataList = new LinkedList<>();
 
     private transient boolean isMerged;
+    private transient List<ChangedOffset> completions;
+
+    public void track(ChangedOffset offset) {
+        if (offset.tracksCompletion()) {
+            if (completions == null) {
+                completions = new ArrayList<>();
+            }
+            completions.add(offset);
+        }
+    }
+
+    public void complete() {
+        if (completions != null) {
+            completions.forEach(ChangedOffset::complete);
+            completions = null;
+        }
+    }
 
     @Override
     public int getTaskSize() {
@@ -29,6 +48,7 @@ public class WriterResponse extends AbstractWriter implements BufferResponse {
 
     @Override
     public void clearDataList() {
+        completions = null;
         this.dataList.clear();
     }
 

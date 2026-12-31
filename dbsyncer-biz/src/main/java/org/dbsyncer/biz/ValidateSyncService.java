@@ -9,6 +9,7 @@ import org.dbsyncer.common.model.Paging;
 import org.dbsyncer.parser.model.TableGroup;
 import org.dbsyncer.sdk.model.Table;
 
+import java.util.List;
 import java.util.Map;
 
 public interface ValidateSyncService {
@@ -113,6 +114,11 @@ public interface ValidateSyncService {
      * 批量新增表映射；遇重复跳过；收尾只对齐一次明细（匹配相似表等场景）。
      */
     void addTableGroupBatch(Map<String, String> params);
+
+    /** 按批保存已经确认的同名表，最后统一同步明细。 */
+    int addMatchedTables(String taskId, List<String> sources, List<String> targets);
+
+    void finishMatchedTables(String taskId);
 
     String editTableGroup(Map<String, String> params);
 

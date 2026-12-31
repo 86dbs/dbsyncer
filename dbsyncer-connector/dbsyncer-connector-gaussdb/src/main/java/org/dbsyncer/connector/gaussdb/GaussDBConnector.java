@@ -3,7 +3,6 @@
  */
 package org.dbsyncer.connector.gaussdb;
 
-import org.dbsyncer.common.util.CollectionUtils;
 import org.dbsyncer.common.util.StringUtil;
 import org.dbsyncer.connector.gaussdb.schema.GaussDBSchemaResolver;
 import org.dbsyncer.connector.gaussdb.validator.GaussDBConfigValidator;
@@ -12,22 +11,16 @@ import org.dbsyncer.connector.postgresql.cdc.PostgreSQLListener;
 import org.dbsyncer.sdk.config.DatabaseConfig;
 import org.dbsyncer.sdk.config.SqlBuilderConfig;
 import org.dbsyncer.sdk.connector.ConfigValidator;
-import org.dbsyncer.sdk.connector.ConnectorServiceContext;
 import org.dbsyncer.sdk.connector.database.Database;
 import org.dbsyncer.sdk.connector.database.DatabaseConnectorInstance;
-import org.dbsyncer.sdk.connector.database.ds.SimpleConnection;
 import org.dbsyncer.sdk.enums.ListenerTypeEnum;
-import org.dbsyncer.sdk.enums.TableTypeEnum;
 import org.dbsyncer.sdk.listener.DatabaseQuartzListener;
 import org.dbsyncer.sdk.listener.Listener;
 import org.dbsyncer.sdk.model.Field;
-import org.dbsyncer.sdk.model.Table;
 import org.dbsyncer.sdk.schema.SchemaResolver;
 
-import java.sql.Connection;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 /**
  * GaussDB 连接器（PostgreSQL 协议，适用于 openGauss / GaussDB）
@@ -48,8 +41,7 @@ public final class GaussDBConnector extends PostgreSQLConnector {
             + "INNER JOIN pg_namespace n ON n.oid = c.relnamespace "
             + "WHERE n.nspname = ? "
             + "AND c.relkind IN ('r', 'p', 'v', 'm') "
-            + "AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid) "
-            + "ORDER BY c.relname";
+            + "AND NOT EXISTS (SELECT 1 FROM pg_inherits i WHERE i.inhrelid = c.oid)";
 
     private final GaussDBConfigValidator configValidator = new GaussDBConfigValidator();
     private final GaussDBSchemaResolver schemaResolver = new GaussDBSchemaResolver();
@@ -81,29 +73,8 @@ public final class GaussDBConnector extends PostgreSQLConnector {
     }
 
     @Override
-    public List<Table> getTable(DatabaseConnectorInstance connectorInstance, ConnectorServiceContext context) {
-        return connectorInstance.execute(databaseTemplate -> {
-            SimpleConnection connection = databaseTemplate.getSimpleConnection();
-            Connection conn = connection.getConnection();
-            String effectiveSchema = getSchema(context.getSchema(), conn);
-            List<Map<String, Object>> rows = databaseTemplate.queryForList(QUERY_TABLE, effectiveSchema);
-            if (CollectionUtils.isEmpty(rows)) {
-                return new ArrayList<>();
-            }
-            List<Table> tables = new ArrayList<>(rows.size());
-            for (Map<String, Object> row : rows) {
-                Object nameValue = row.get("table_name");
-                if (nameValue == null) {
-                    continue;
-                }
-                Table table = new Table();
-                table.setName(String.valueOf(nameValue));
-                Object typeValue = row.get("table_type");
-                table.setType(typeValue == null ? TableTypeEnum.TABLE.getCode() : String.valueOf(typeValue));
-                tables.add(table);
-            }
-            return tables;
-        });
+    protected String catalogQuery() {
+        return QUERY_TABLE;
     }
 
     @Override

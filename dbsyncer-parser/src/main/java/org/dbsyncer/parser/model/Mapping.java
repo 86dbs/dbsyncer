@@ -30,7 +30,7 @@ public class Mapping extends AbstractConfigModel {
     // 数据源库构架名
     private String sourceSchema;
 
-    // 数据源库表列表
+    // 数据源库自定义表列表
     private List<Table> sourceTable;
 
     // 数据源字段(公共字段)
@@ -45,7 +45,7 @@ public class Mapping extends AbstractConfigModel {
     // 目标源库构架名
     private String targetSchema;
 
-    // 目标源库表列表
+    // 目标源库自定义表列表
     private List<Table> targetTable;
 
     // 目标源字段(公共字段)
@@ -107,7 +107,7 @@ public class Mapping extends AbstractConfigModel {
     }
 
     public void setSourceTable(List<Table> sourceTable) {
-        this.sourceTable = sourceTable;
+        this.sourceTable = Table.customTables(sourceTable);
     }
 
     public String getTargetConnectorId() {
@@ -139,7 +139,7 @@ public class Mapping extends AbstractConfigModel {
     }
 
     public void setTargetTable(List<Table> targetTable) {
-        this.targetTable = targetTable;
+        this.targetTable = Table.customTables(targetTable);
     }
 
     public List<Field> getSourceColumn() {

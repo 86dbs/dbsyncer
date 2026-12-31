@@ -19,6 +19,7 @@ import org.dbsyncer.parser.TaskMetaProfile;
 import org.dbsyncer.parser.model.Mapping;
 import org.dbsyncer.parser.model.Meta;
 import org.dbsyncer.parser.model.TableGroup;
+import org.dbsyncer.parser.util.ConnectorServiceContextUtil;
 import org.dbsyncer.parser.util.PickerUtil;
 import org.dbsyncer.sdk.constant.ConfigConstant;
 import org.dbsyncer.sdk.enums.ModelEnum;
@@ -31,6 +32,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicLong;
@@ -64,39 +66,54 @@ public class TableGroupServiceImpl extends BaseServiceImpl implements TableGroup
 
     @Override
     public String add(Map<String, String> params) {
-        String mappingId = params.get("mappingId");
-        Mapping mapping = mappingProfile.get(mappingId);
-        assertRunning(mapping.getId());
-
-        synchronized (LOCK) {
-            List<TableGroup> models = createAndPersistTableGroups(params, true);
-            if (CollectionUtils.isEmpty(models)) {
-                return StringUtil.EMPTY;
-            }
-            List<String> list = new ArrayList<>(models.size());
-            for (TableGroup model : models) {
-                list.add(model.getId());
-            }
-            submitTableGroupCountTask(mapping, list);
-            mergeMappingColumn(mapping);
-            return 1 < models.size() ? String.valueOf(models.size()) : list.get(0);
-        }
+        return saveSelection(params, false).result();
     }
 
     @Override
     public int addWithoutCount(Map<String, String> params) {
+        return saveSelection(params, true).count();
+    }
+
+    private ManualBatch saveSelection(Map<String, String> params, boolean skipRepeated) {
         String mappingId = params.get("mappingId");
         Mapping mapping = mappingProfile.get(mappingId);
         Assert.notNull(mapping, "mapping can not be null.");
-        assertRunning(mapping.getId());
-
         synchronized (LOCK) {
-            List<TableGroup> models = createAndPersistTableGroups(params, false);
-            if (CollectionUtils.isEmpty(models)) {
-                return 0;
+            assertRunning(mappingId);
+            ManualBatch batch = new ManualBatch(tableGroupProfile, mappingId, !skipRepeated);
+            try {
+                tableGroupChecker.checkSelectedGroups(params,
+                        ConnectorServiceContextUtil.buildConnectorServiceContext(mapping, true),
+                        ConnectorServiceContextUtil.buildConnectorServiceContext(mapping, false), skipRepeated, batch);
+                batch.flush();
+                return batch;
+            } finally {
+                if (batch.count() > 0) {
+                    if (!skipRepeated) {
+                        submitTableGroupCountTask(mapping, batch.ids());
+                    }
+                    mergeMappingColumn(mapping);
+                }
             }
-            mergeMappingColumn(mapping);
-            return models.size();
+        }
+    }
+
+    @Override
+    public int addMatchedTables(String mappingId, List<String> sources, List<String> targets) {
+        return writeMatchedTables(mappingId, sources, targets, tableGroupProfile, LOCK, (source, target) -> {
+            Map<String, String> params = matchedParams(source, target);
+            params.put("mappingId", mappingId);
+            return tableGroupChecker.checkAddConfigModel(params, true);
+        });
+    }
+
+    @Override
+    public void finishMatchedTables(String mappingId) {
+        synchronized (LOCK) {
+            Mapping mapping = mappingProfile.get(mappingId);
+            if (mapping != null) {
+                mergeMappingColumn(mapping);
+            }
         }
     }
 
@@ -105,74 +122,37 @@ public class TableGroupServiceImpl extends BaseServiceImpl implements TableGroup
         if (CollectionUtils.isEmpty(paramsList)) {
             return 0;
         }
-        String mappingId = paramsList.get(0).get("mappingId");
-        Mapping mapping = mappingProfile.get(mappingId);
-        Assert.notNull(mapping, "mapping can not be null.");
-        assertRunning(mapping.getId());
-
-        synchronized (LOCK) {
-            int baseIndex = tableGroupProfile.getTableGroupCount(mappingId);
-            List<TableGroup> models = new ArrayList<>(paramsList.size());
-            for (Map<String, String> params : paramsList) {
-                if (params == null || StringUtil.isBlank(params.get("sourceTable")) || StringUtil.isBlank(params.get("targetTable"))) {
-                    continue;
-                }
-                Assert.isTrue(StringUtil.equals(mappingId, params.get("mappingId")), "mappingId 必须一致");
-                params.remove("skipRepeatedCheck");
-                try {
-                    TableGroup model = (TableGroup) tableGroupChecker.checkAddConfigModel(params);
-                    model.setIndex(baseIndex + models.size() + 1);
-                    models.add(model);
-                } catch (RepeatedTableGroupException e) {
-                    // 自定义映射等场景：已存在则跳过
-                }
-            }
-            if (CollectionUtils.isEmpty(models)) {
-                return 0;
-            }
-            tableGroupProfile.addTableGroupBatch(models);
-            mergeMappingColumn(mapping);
-            return models.size();
-        }
+        return addWithoutCountBatch(paramsList.get(0).get("mappingId"), paramsList.iterator());
     }
 
-    /**
-     * 校验并批量落库表映射。
-     *
-     * @param skipRepeatedCheck true 时跳过重复校验（页面批量新增）；false 时遇重复跳过该表
-     */
-    private List<TableGroup> createAndPersistTableGroups(Map<String, String> params, boolean skipRepeatedCheck) {
-        String mappingId = params.get("mappingId");
-        String[] sourceTableArray = StringUtil.split(params.get("sourceTable"), StringUtil.VERTICAL_LINE);
-        String[] targetTableArray = StringUtil.split(params.get("targetTable"), StringUtil.VERTICAL_LINE);
-        int tableSize = sourceTableArray.length;
-        Assert.isTrue(tableSize == targetTableArray.length, "数据源表和目标源表关系必须为一组");
-
-        int baseIndex = tableGroupProfile.getTableGroupCount(mappingId);
-        if (skipRepeatedCheck) {
-            params.put("skipRepeatedCheck", Boolean.TRUE.toString());
-        } else {
-            params.remove("skipRepeatedCheck");
-        }
-        List<TableGroup> models = new ArrayList<>(tableSize);
-        for (int i = 0; i < tableSize; i++) {
-            params.put("sourceTable", sourceTableArray[i]);
-            params.put("targetTable", targetTableArray[i]);
+    @Override
+    public int addWithoutCountBatch(String mappingId, Iterator<Map<String, String>> rows) {
+        Mapping mapping = mappingProfile.get(mappingId);
+        Assert.notNull(mapping, "mapping can not be null.");
+        synchronized (LOCK) {
+            assertRunning(mappingId);
+            ManualBatch batch = new ManualBatch(tableGroupProfile, mappingId, false);
             try {
-                TableGroup model = (TableGroup) tableGroupChecker.checkAddConfigModel(params);
-                model.setIndex(baseIndex + models.size() + 1);
-                models.add(model);
-            } catch (RepeatedTableGroupException e) {
-                if (skipRepeatedCheck) {
-                    throw e;
+                while (rows.hasNext()) {
+                    Map<String, String> params = rows.next();
+                    if (params == null || StringUtil.isBlank(params.get("sourceTable")) || StringUtil.isBlank(params.get("targetTable"))) {
+                        continue;
+                    }
+                    Assert.isTrue(StringUtil.equals(mappingId, params.get("mappingId")), "mappingId 必须一致");
+                    try {
+                        batch.accept((TableGroup) tableGroupChecker.checkAddConfigModel(params));
+                    } catch (RepeatedTableGroupException e) {
+                        // 文本导入跳过已存在的映射。
+                    }
                 }
-                // 自动匹配等场景：已存在则跳过
+                batch.flush();
+                return batch.count();
+            } finally {
+                if (batch.count() > 0) {
+                    mergeMappingColumn(mapping);
+                }
             }
         }
-        if (!CollectionUtils.isEmpty(models)) {
-            tableGroupProfile.addTableGroupBatch(models);
-        }
-        return models;
     }
 
     @Override
@@ -217,7 +197,9 @@ public class TableGroupServiceImpl extends BaseServiceImpl implements TableGroup
         submitTableGroupCountTask(mapping, Collections.emptyList());
 
         // 重置排序
-        resetTableGroupAllIndex(mappingId);
+        synchronized (LOCK) {
+            tableGroupProfile.compactIndexes(mappingId);
+        }
         return mappingId;
     }
 
@@ -296,33 +278,11 @@ public class TableGroupServiceImpl extends BaseServiceImpl implements TableGroup
         return 0L;
     }
 
-    private void resetTableGroupAllIndex(String mappingId) {
-        synchronized (LOCK) {
-            List<String> orderedIds = new ArrayList<>();
-            tableGroupProfile.pageScanTableGroups(mappingId, ConfigConstant.PAGE_SIZE, page -> {
-                for (TableGroup g : page) {
-                    if (g != null && StringUtil.isNotBlank(g.getId())) {
-                        orderedIds.add(g.getId());
-                    }
-                }
-            });
-            int i = orderedIds.size();
-            for (String id : orderedIds) {
-                TableGroup g = tableGroupProfile.getTableGroup(id);
-                if (g == null) {
-                    continue;
-                }
-                g.setIndex(i--);
-                tableGroupProfile.editTableGroup(g);
-            }
-        }
-    }
-
     private void mergeMappingColumn(Mapping mapping) {
         List<Field> sourceColumn = null;
         List<Field> targetColumn = null;
         final List<Field>[] holder = new List[]{sourceColumn, targetColumn};
-        tableGroupProfile.pageScanTableGroups(mapping.getId(), ConfigConstant.PAGE_SIZE, groups -> {
+        tableGroupProfile.pageScanTableGroups(mapping.getId(), ManualBatch.SIZE, groups -> {
             for (TableGroup g : groups) {
                 holder[0] = PickerUtil.pickCommonFields(holder[0], g.getSourceTable().getColumn());
                 holder[1] = PickerUtil.pickCommonFields(holder[1], g.getTargetTable().getColumn());

@@ -90,7 +90,7 @@ public abstract class AbstractQuartzListener extends AbstractListener implements
             locked = taskLock.tryLock(3, TimeUnit.SECONDS);
             if (locked) {
                 logger.info("执行定时任务:{}[{}]", mappingName, listenerConfig.getCron());
-                for (int i = 0; i < commands.size(); i++) {
+                for (int i = 0; running && i < commands.size(); i++) {
                     execute(commands.get(i), i);
                 }
             }

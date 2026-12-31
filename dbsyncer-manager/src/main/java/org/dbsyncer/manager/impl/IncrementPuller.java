@@ -28,11 +28,11 @@ import org.dbsyncer.parser.model.Meta;
 import org.dbsyncer.parser.model.Picker;
 import org.dbsyncer.parser.model.SystemConfig;
 import org.dbsyncer.parser.model.TableGroup;
+import org.dbsyncer.parser.model.TableGroupPicker;
 import org.dbsyncer.parser.util.ConnectorInstanceUtil;
 import org.dbsyncer.parser.util.FullTableProgressUtil;
 import org.dbsyncer.parser.util.PickerUtil;
 import org.dbsyncer.sdk.config.ListenerConfig;
-import org.dbsyncer.sdk.constant.ConfigConstant;
 import org.dbsyncer.sdk.constant.ConnectorConstant;
 import org.dbsyncer.sdk.enums.ListenerTypeEnum;
 import org.dbsyncer.sdk.enums.ModelEnum;
@@ -43,9 +43,11 @@ import org.dbsyncer.sdk.listener.Listener;
 import org.dbsyncer.sdk.model.ChangedOffset;
 import org.dbsyncer.sdk.model.ConnectorConfig;
 import org.dbsyncer.sdk.model.Field;
+import org.dbsyncer.sdk.listener.TableMetadataProvider;
 import org.dbsyncer.sdk.model.Table;
 import org.dbsyncer.sdk.model.TableGroupQuartzCommand;
 import org.dbsyncer.sdk.spi.BufferActuatorRouterService;
+import org.dbsyncer.sdk.spi.ListenerExtensionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationListener;
@@ -55,6 +57,7 @@ import org.springframework.util.Assert;
 import javax.annotation.PostConstruct;
 import javax.annotation.Resource;
 import java.time.Instant;
+import java.util.AbstractList;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -62,7 +65,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
-import java.util.stream.Collectors;
 
 /**
  * 增量同步
@@ -78,6 +80,9 @@ public final class IncrementPuller extends AbstractPuller implements Application
 
     @Resource
     private BufferActuatorRouterService bufferActuatorRouter;
+
+    @Resource
+    private ListenerExtensionService listenerExtensionService;
 
     @Resource
     private ScheduledTaskService scheduledTaskService;
@@ -131,8 +136,8 @@ public final class IncrementPuller extends AbstractPuller implements Application
         Assert.notNull(connector, "连接器不能为空.");
         Connector targetConnector = connectorProfile.getConnector(mapping.getTargetConnectorId());
         Assert.notNull(targetConnector, "目标连接器不能为空.");
-        Assert.isTrue(tableGroupProfile.getTableGroupCount(mappingId) > 0, "表映射关系不能为空，请先添加源表到目标表关系.");
-        List<TableGroup> list = loadSortedTableGroups(mappingId);
+        int count = tableGroupProfile.getTableGroupCount(mappingId);
+        Assert.isTrue(count > 0, "表映射关系不能为空，请先添加源表到目标表关系.");
         Meta meta = taskMetaProfile.getMeta(mappingId);
         Assert.notNull(meta, "Meta不能为空.");
 
@@ -144,8 +149,7 @@ public final class IncrementPuller extends AbstractPuller implements Application
                     meta.setStartTime(now);
                     meta.setUpdateTime(now);
                     taskMetaProfile.updateMeta(meta);
-                    tableGroupContext.put(mapping, list);
-                    return buildListener(mapping, connector, targetConnector, list, meta);
+                    return buildListener(mapping, connector, targetConnector, count, meta, true);
                 });
                 startListener(mapping, mappingId, listener, autoRecovery);
             } catch (Exception e) {
@@ -198,11 +202,11 @@ public final class IncrementPuller extends AbstractPuller implements Application
         Assert.notNull(connector, "连接器不能为空.");
         Connector targetConnector = connectorProfile.getConnector(mapping.getTargetConnectorId());
         Assert.notNull(targetConnector, "目标连接器不能为空.");
-        Assert.isTrue(tableGroupProfile.getTableGroupCount(mapping.getId()) > 0, "表映射关系不能为空，请先添加源表到目标表关系.");
-        List<TableGroup> list = loadSortedTableGroups(mapping.getId());
+        int count = tableGroupProfile.getTableGroupCount(mapping.getId());
+        Assert.isTrue(count > 0, "表映射关系不能为空，请先添加源表到目标表关系.");
         Meta meta = taskMetaProfile.getMeta(mapping.getId());
         Assert.notNull(meta, "Meta不能为空.");
-        Listener listener = buildListener(mapping, connector, targetConnector, list, meta);
+        Listener listener = buildListener(mapping, connector, targetConnector, count, meta, false);
         Map<String, String> snapshot = meta.getSnapshot();
         snapshot.putAll(listener.captureSnapshot());
         snapshot.put(ParserEnum.FULL_INCREMENT_PHASE.getCode(), ModelEnum.FULL.getCode());
@@ -223,8 +227,8 @@ public final class IncrementPuller extends AbstractPuller implements Application
             if (listener != null) {
                 listener.close();
             }
-            bufferActuatorRouter.unbind(taskId);
             tableGroupContext.clear(taskId);
+            bufferActuatorRouter.unbind(taskId);
             if (shouldPublishClosedAfterStop(taskId)) {
                 publishClosedEvent(taskId);
             }
@@ -266,14 +270,21 @@ public final class IncrementPuller extends AbstractPuller implements Application
         map.values().forEach(Listener::flushEvent);
     }
 
-    private Listener buildListener(Mapping mapping, Connector connector, Connector targetConnector, List<TableGroup> list, Meta meta) {
+    private Listener buildListener(Mapping mapping, Connector connector, Connector targetConnector,
+                                   int count, Meta meta, boolean register) {
+        Routes routes = new Routes(mapping.getId(), register);
+        if (register) {
+            tableGroupContext.register(mapping, count, routes::add);
+        } else {
+            tableGroupProfile.scanRoutes(mapping.getId(), count, routes::add);
+        }
         ConnectorConfig connectorConfig = connector.getConfig();
         ListenerConfig listenerConfig = mapping.getListener();
         String listenerType = listenerConfig.getListenerType();
         if (ListenerTypeEnum.isAgent(listenerType)) {
             AgentCaptureListener agentListener = new AgentCaptureListener();
             ParserConsumer consumer = parserConsumer.clone();
-            consumer.build(meta.getTaskId(), list, mapping.getChannelSize());
+            consumer.bind(meta.getTaskId(), routes.names, mapping.getChannelSize());
             agentListener.register(consumer);
             agentListener.setSnapshot(meta.getSnapshot());
             agentListener.setTaskId(meta.getId());
@@ -290,31 +301,21 @@ public final class IncrementPuller extends AbstractPuller implements Application
         if (null == listener) {
             throw new ManagerException(String.format("Unsupported listener type \"%s\".", connectorConfig.getConnectorType()));
         }
+        listenerExtensionService.configure(listener);
         ParserConsumer consumer = parserConsumer.clone();
-        consumer.build(meta.getTaskId(), list, mapping.getChannelSize());
+        consumer.bind(meta.getTaskId(), routes.names, mapping.getChannelSize());
         listener.register(consumer);
 
         // 默认定时抽取
         if (ListenerTypeEnum.isTiming(listenerType) && listener instanceof AbstractQuartzListener) {
             AbstractQuartzListener quartzListener = (AbstractQuartzListener) listener;
-            List<TableGroupQuartzCommand> quartzCommands = list.stream().map(t -> {
-                final TableGroup group = PickerUtil.mergeTableGroupConfig(mapping, t);
-                final Picker picker = new Picker(group);
-                List<Field> fields = picker.getSourceFields();
-                Assert.notEmpty(fields, "表字段映射关系不能为空：" + group.getSourceTable().getName() + " > " + group.getTargetTable().getName());
-                return new TableGroupQuartzCommand(t.getSourceTable(), fields, t.getTargetTable(), t.getCommand(), group.getPlugin(), group.getPluginExtInfo());
-            }).collect(Collectors.toList());
             quartzListener.setMappingName(mapping.getName());
             quartzListener.setReadNum(mapping.getReadNum());
-            quartzListener.setCommands(quartzCommands);
+            quartzListener.setCommands(new QuartzCommands(mapping, count));
         }
 
         if (listener instanceof AbstractListener) {
             AbstractListener abstractListener = (AbstractListener) listener;
-            Set<String> filterTable = new HashSet<>();
-            List<Table> sourceTable = new ArrayList<>();
-            List<Table> customTable = new ArrayList<>();
-            list.forEach(t -> addSourceTable(sourceTable, customTable, filterTable, t.getSourceTable()));
             abstractListener.setDatabase(mapping.getSourceDatabase());
             abstractListener.setSchema(mapping.getSourceSchema());
             abstractListener.setConnectorService(connectorFactory.getConnectorService(connectorConfig.getConnectorType()));
@@ -326,9 +327,10 @@ public final class IncrementPuller extends AbstractPuller implements Application
             setRsaConfig(abstractListener);
             abstractListener.setConnectorConfig(connectorConfig);
             abstractListener.setListenerConfig(listenerConfig);
-            abstractListener.setFilterTable(filterTable);
-            abstractListener.setSourceTable(sourceTable);
-            abstractListener.setCustomTable(customTable);
+            abstractListener.setFilterTable(routes.filter);
+            abstractListener.setMetadataProvider(routes);
+            abstractListener.setSourceTable(routes.tables(routes.physical));
+            abstractListener.setCustomTable(routes.tables(routes.custom));
             abstractListener.setSnapshot(meta.getSnapshot());
             abstractListener.setTaskId(meta.getId());
         }
@@ -345,39 +347,115 @@ public final class IncrementPuller extends AbstractPuller implements Application
         }
     }
 
-    private void addSourceTable(List<Table> sourceTable, List<Table> customTable, Set<String> filterTable, Table table) {
-        switch (TableTypeEnum.getTableType(table.getType())) {
-            case TABLE:
-            case VIEW:
-            case MATERIALIZED_VIEW:
-                if (!filterTable.contains(table.getName())) {
-                    sourceTable.add(table);
-                    filterTable.add(table.getName());
+    private final class Routes implements TableMetadataProvider {
+        private final String taskId;
+        private final boolean registered;
+        private final List<String> names = bufferActuatorRouter.requiresSourceTableNames() ? new ArrayList<>() : null;
+        private final List<String> physical = new ArrayList<>();
+        private final List<String> custom = new ArrayList<>();
+        private final Set<String> filter = new HashSet<>();
+
+        Routes(String taskId, boolean registered) {
+            this.taskId = taskId;
+            this.registered = registered;
+        }
+
+        void add(Table table) {
+            String name = table.getName();
+            if (names != null) {
+                names.add(name);
+            }
+            if (!filter.add(name)) {
+                return;
+            }
+            TableTypeEnum type = TableTypeEnum.getTableType(table.getType());
+            if (type == TableTypeEnum.SQL || type == TableTypeEnum.SEMI) {
+                custom.add(name);
+                Object main = table.getExtInfo().get(ConnectorConstant.CUSTOM_TABLE_MAIN);
+                if (main instanceof String) {
+                    filter.add((String) main);
                 }
-                break;
-            case SQL:
-            case SEMI:
-                if (!filterTable.contains(table.getName())) {
-                    customTable.add(table);
-                    filterTable.add(table.getName());
-                    Object mainTable = table.getExtInfo().get(ConnectorConstant.CUSTOM_TABLE_MAIN);
-                    if (mainTable instanceof String) {
-                        filterTable.add(String.valueOf(mainTable));
-                    }
+            } else {
+                physical.add(name);
+            }
+        }
+
+        @Override
+        public Table getSourceTable(String name) {
+            if (!filter.contains(name)) {
+                return null;
+            }
+            if (registered) {
+                List<TableGroupPicker> pickers = tableGroupContext.getTableGroupPickers(taskId, name);
+                return pickers.isEmpty() ? null : pickers.get(0).getTableGroup().getSourceTable();
+            }
+            List<TableGroup> groups = tableGroupProfile.loadSourcePage(taskId, name, 1, 1);
+            return groups.isEmpty() ? null : groups.get(0).getSourceTable();
+        }
+
+        // 保留 SDK 原有 List 接口，旧监听器遍历时才解析字段。
+        List<Table> tables(List<String> keys) {
+            return new AbstractList<Table>() {
+                @Override
+                public Table get(int index) {
+                    return getSourceTable(keys.get(index));
                 }
-                break;
-            default:
-                break;
+
+                @Override
+                public int size() {
+                    return keys.size();
+                }
+            };
         }
     }
 
-    /**
-     * 按页拉取表映射（sortIndex 降序），供监听器注册使用。
-     */
-    private List<TableGroup> loadSortedTableGroups(String mappingId) {
-        List<TableGroup> list = new ArrayList<>();
-        tableGroupProfile.pageScanTableGroups(mappingId, ConfigConstant.PAGE_SIZE, list::addAll);
-        return list;
-    }
+    /** 保留定时监听器按下标读取位点的约定，只保留一页命令。 */
+    private final class QuartzCommands extends AbstractList<TableGroupQuartzCommand> {
+        private final Mapping mapping;
+        private final int count;
+        private final List<TableGroupQuartzCommand> commands = new ArrayList<>();
+        private int start;
+        private TableGroup after;
 
+        QuartzCommands(Mapping mapping, int count) {
+            this.mapping = mapping;
+            this.count = count;
+        }
+
+        @Override
+        public synchronized TableGroupQuartzCommand get(int index) {
+            if (index < 0 || index >= count) {
+                throw new IndexOutOfBoundsException();
+            }
+            if (index < start) {
+                start = 0;
+                commands.clear();
+                after = null;
+            }
+            while (index >= start + commands.size()) {
+                int next = start + commands.size();
+                int size = Math.min(100, count - next);
+                List<TableGroup> page = tableGroupProfile.loadTaskPage(mapping.getId(), after, size);
+                Assert.state(page.size() == size, "定时任务映射已变化：" + mapping.getId());
+                List<TableGroupQuartzCommand> loaded = new ArrayList<>(size);
+                for (TableGroup tableGroup : page) {
+                    TableGroup group = PickerUtil.mergeTableGroupConfig(mapping, tableGroup);
+                    List<Field> fields = new Picker(group).getSourceFields();
+                    Assert.notEmpty(fields, "表字段映射关系不能为空：" + group.getSourceTable().getName() + " > " + group.getTargetTable().getName());
+                    loaded.add(new TableGroupQuartzCommand(tableGroup.getSourceTable(), fields, tableGroup.getTargetTable(),
+                            tableGroup.getCommand(), group.getPlugin(), group.getPluginExtInfo()));
+                }
+                commands.clear();
+                commands.addAll(loaded);
+                start = next;
+                after = page.get(size - 1);
+            }
+            return commands.get(index - start);
+        }
+
+        @Override
+        public int size() {
+            return count;
+        }
+    }
 }

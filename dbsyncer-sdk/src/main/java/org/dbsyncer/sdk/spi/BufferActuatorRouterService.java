@@ -17,6 +17,11 @@ import java.util.List;
  */
 public interface BufferActuatorRouterService {
 
+    /** 动态分流时可省去绑定阶段的完整表名列表。 */
+    default boolean requiresSourceTableNames() {
+        return true;
+    }
+
     /**
      * 绑定同步任务的增量执行器。
      *

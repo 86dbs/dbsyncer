@@ -14,9 +14,9 @@ import org.dbsyncer.sdk.connector.ConfigValidator;
 import org.dbsyncer.sdk.connector.ConnectorInstance;
 import org.dbsyncer.sdk.connector.ConnectorServiceContext;
 import org.dbsyncer.sdk.connector.database.AbstractDatabaseConnector;
+import org.dbsyncer.sdk.connector.database.CatalogQuery;
 import org.dbsyncer.sdk.connector.database.Database;
 import org.dbsyncer.sdk.connector.database.DatabaseConnectorInstance;
-import org.dbsyncer.sdk.connector.database.ds.SimpleConnection;
 import org.dbsyncer.sdk.constant.DatabaseConstant;
 import org.dbsyncer.sdk.enums.ListenerTypeEnum;
 import org.dbsyncer.sdk.enums.TableTypeEnum;
@@ -31,11 +31,12 @@ import org.dbsyncer.sdk.schema.SchemaResolver;
 import org.dbsyncer.sdk.util.PrimaryKeyUtil;
 
 import java.sql.Connection;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Properties;
+import java.util.function.Consumer;
 
 /**
  * PostgreSQL连接器实现
@@ -59,8 +60,7 @@ public class PostgreSQLConnector extends AbstractDatabaseConnector {
             + "INNER JOIN pg_namespace n ON n.oid = c.relnamespace "
             + "WHERE n.nspname = ? "
             + "AND c.relkind IN ('r', 'p', 'v', 'm') "
-            + "AND COALESCE(c.relispartition, false) = false "
-            + "ORDER BY c.relname";
+            + "AND COALESCE(c.relispartition, false) = false";
 
     private final PostgreSQLConfigValidator configValidator = new PostgreSQLConfigValidator();
     private final PostgreSQLSchemaResolver schemaResolver = new PostgreSQLSchemaResolver();
@@ -99,30 +99,35 @@ public class PostgreSQLConnector extends AbstractDatabaseConnector {
         return super.connect(config, context);
     }
 
+    protected String catalogQuery() {
+        return QUERY_TABLE;
+    }
+
     @Override
-    public List<Table> getTable(DatabaseConnectorInstance connectorInstance, ConnectorServiceContext context) {
-        return connectorInstance.execute(databaseTemplate -> {
-            SimpleConnection connection = databaseTemplate.getSimpleConnection();
-            Connection conn = connection.getConnection();
-            String effectiveSchema = getSchema(context.getSchema(), conn);
-            List<Map<String, Object>> rows = databaseTemplate.queryForList(QUERY_TABLE, effectiveSchema);
-            if (CollectionUtils.isEmpty(rows)) {
-                return new ArrayList<>();
-            }
-            List<Table> tables = new ArrayList<>(rows.size());
-            for (Map<String, Object> row : rows) {
-                Object nameValue = row.get("table_name");
-                if (nameValue == null) {
-                    continue;
+    protected CatalogQuery catalogQuery(Connection connection, ConnectorServiceContext context) throws SQLException {
+        return new CatalogQuery(catalogQuery(), getSchema(context.getSchema(), connection));
+    }
+
+    @Override
+    protected void scanTableRows(Connection connection, ConnectorServiceContext context, String exactName,
+                                 Consumer<Table> consumer) throws SQLException {
+        String sql = catalogQuery() + (exactName == null ? "" : " AND c.relname = ?");
+        // PostgreSQL 仅在事务内按 fetchSize 分批读取。只恢复本次开启的只读查询事务。
+        boolean autoCommit = connection.getAutoCommit();
+        if (autoCommit) {
+            connection.setAutoCommit(false);
+        }
+        try {
+            scanCatalogQuery(connection, sql, getSchema(context.getSchema(), connection), exactName, type -> type, consumer);
+        } finally {
+            if (autoCommit) {
+                try {
+                    connection.rollback();
+                } finally {
+                    connection.setAutoCommit(true);
                 }
-                Table table = new Table();
-                table.setName(String.valueOf(nameValue));
-                Object typeValue = row.get("table_type");
-                table.setType(typeValue == null ? TableTypeEnum.TABLE.getCode() : String.valueOf(typeValue));
-                tables.add(table);
             }
-            return tables;
-        });
+        }
     }
 
     @Override

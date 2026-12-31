@@ -46,6 +46,7 @@ public abstract class AbstractListener<C extends ConnectorInstance> implements L
     protected ListenerConfig listenerConfig;
     protected Set<String> filterTable;
     protected List<Table> sourceTable;
+    private TableMetadataProvider metadataProvider;
     protected List<Table> customTable;
     protected Map<String, String> snapshot;
     protected String taskId;
@@ -79,7 +80,7 @@ public abstract class AbstractListener<C extends ConnectorInstance> implements L
                     break;
                 case ConnectorConstant.OPERTION_ALTER:
                     // 表结构变更事件
-                    watcher.changeEvent(event);
+                    dispatchChange(event);
                     break;
                 default:
                     break;
@@ -97,7 +98,7 @@ public abstract class AbstractListener<C extends ConnectorInstance> implements L
         // 20s内更新，执行写入
         if (watcher.getMetaUpdateTime() > Timestamp.valueOf(LocalDateTime.now().minusSeconds(FLUSH_DELAYED_SECONDS)).getTime()) {
             if (!CollectionUtils.isEmpty(snapshot)) {
-                logger.info("snapshot：{}", snapshot);
+                logger.debug("任务 {} 位点数量：{}", taskId, snapshot.size());
                 watcher.flushEvent(snapshot);
             }
         }
@@ -106,7 +107,7 @@ public abstract class AbstractListener<C extends ConnectorInstance> implements L
     @Override
     public void forceFlushEvent() {
         if (!CollectionUtils.isEmpty(snapshot)) {
-            logger.info("snapshot：{}", snapshot);
+            logger.debug("任务 {} 位点数量：{}", taskId, snapshot.size());
             watcher.flushEvent(snapshot);
         }
     }
@@ -132,8 +133,12 @@ public abstract class AbstractListener<C extends ConnectorInstance> implements L
      */
     private void processEvent(boolean permitEvent, ChangedEvent event) {
         if (permitEvent) {
-            watcher.changeEvent(event);
+            dispatchChange(event);
         }
+    }
+
+    protected void dispatchChange(ChangedEvent event) {
+        watcher.changeEvent(event);
     }
 
     public void setDatabase(String database) {
@@ -182,6 +187,24 @@ public abstract class AbstractListener<C extends ConnectorInstance> implements L
 
     public void setFilterTable(Set<String> filterTable) {
         this.filterTable = filterTable;
+    }
+
+    public void setMetadataProvider(TableMetadataProvider metadataProvider) {
+        this.metadataProvider = metadataProvider;
+    }
+
+    protected Table findSourceTable(String name) {
+        if (metadataProvider != null) {
+            return metadataProvider.getSourceTable(name);
+        }
+        if (sourceTable != null) {
+            for (Table table : sourceTable) {
+                if (table.getName().equals(name)) {
+                    return table;
+                }
+            }
+        }
+        return null;
     }
 
     public void setSourceTable(List<Table> sourceTable) {

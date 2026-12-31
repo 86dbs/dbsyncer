@@ -6,6 +6,7 @@ package org.dbsyncer.sdk.util;
 import org.dbsyncer.common.util.CollectionUtils;
 import org.dbsyncer.common.util.NumberUtil;
 import org.dbsyncer.common.util.StringUtil;
+import org.dbsyncer.sdk.MissingPrimaryKeyException;
 import org.dbsyncer.sdk.SdkException;
 import org.dbsyncer.sdk.model.Field;
 import org.dbsyncer.sdk.model.Table;
@@ -38,7 +39,7 @@ public abstract class PrimaryKeyUtil {
 
         // 如果存在表字段映射关系，没有配置主键则抛出异常提示
         if (!CollectionUtils.isEmpty(table.getColumn()) && CollectionUtils.isEmpty(primaryKeys)) {
-            throw new SdkException(String.format("表 %s 缺少主键.", table.getName()));
+            throw new MissingPrimaryKeyException(table.getName());
         }
         return primaryKeys;
     }

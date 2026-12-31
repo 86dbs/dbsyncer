@@ -27,6 +27,8 @@ public interface DatabaseSyncService {
      */
     DatabaseSyncTaskVO get(String id);
 
+    String getTaskName(String id);
+
     /**
      * 新增任务
      *

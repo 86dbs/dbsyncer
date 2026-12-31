@@ -172,7 +172,7 @@
         var defaultTaskName = $taskSelect.attr('data-default-label') || defaultTaskId;
 
         $('#detailTaskSelect').dbSelect(buildRemotePagingSelectOptions({
-            url: '/database-sync/search',
+            url: '/database-sync/search?summaryOnly=true',
             defaultValue: defaultTaskId,
             defaultLabel: defaultTaskName,
             onSelect: function (selected) {
