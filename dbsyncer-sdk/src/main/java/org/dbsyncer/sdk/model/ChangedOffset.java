@@ -29,6 +29,26 @@ public final class ChangedOffset {
      */
     private long seq;
 
+    // 仅在本进程内跟踪源端事务，禁止随位点序列化。
+    private static final Runnable COMPLETED = () -> { };
+    private transient Runnable completion;
+
+    public void onCompletion(Runnable completion) {
+        this.completion = completion;
+    }
+
+    public boolean tracksCompletion() {
+        return completion != null;
+    }
+
+    public void complete() {
+        Runnable callback = completion;
+        if (callback != null) {
+            completion = COMPLETED;
+            callback.run();
+        }
+    }
+
     public String getTaskId() {
         return taskId;
     }

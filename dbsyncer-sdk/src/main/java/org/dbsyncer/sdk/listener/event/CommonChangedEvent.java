@@ -34,7 +34,7 @@ public abstract class CommonChangedEvent implements ChangedEvent {
     /**
      * 增量偏移量
      */
-    private final ChangedOffset changedOffset = new ChangedOffset();
+    private ChangedOffset changedOffset = new ChangedOffset();
 
     @Override
     public String getTraceId() {
@@ -80,6 +80,12 @@ public abstract class CommonChangedEvent implements ChangedEvent {
 
     @Override
     public Object clone() throws CloneNotSupportedException {
-        return super.clone();
+        CommonChangedEvent copy = (CommonChangedEvent) super.clone();
+        // 派生事件单独分配序号、确认回调，不能覆盖已入队事件的位点。
+        copy.changedOffset = new ChangedOffset();
+        copy.changedOffset.setTaskId(changedOffset.getTaskId());
+        copy.changedOffset.setNextFileName(changedOffset.getNextFileName());
+        copy.changedOffset.setPosition(changedOffset.getPosition());
+        return copy;
     }
 }

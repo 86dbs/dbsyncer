@@ -10,6 +10,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor;
 
+import java.util.concurrent.RejectedExecutionException;
+
 /**
  * 持久化配置
  *
@@ -29,16 +31,28 @@ public class StorageConfig extends BufferActuatorConfig {
     /**
      * 最大工作线程数
      */
-    private int maxThreadSize = threadCoreSize * 2;;
+    private int maxThreadSize = threadCoreSize * 2;
 
     /**
      * 工作线任务队列
      */
     private int threadQueueCapacity = 500;
 
+    public StorageConfig() {
+        setBufferPullCount(5000);
+        setBufferWriterCount(1000);
+    }
+
     @Bean(name = "storageExecutor", destroyMethod = "shutdown")
     public ThreadPoolTaskExecutor storageExecutor() {
-        return ThreadPoolUtil.newThreadPoolTaskExecutor(threadCoreSize, maxThreadSize, threadQueueCapacity, 30, "StorageExecutor-");
+        // 存储线程池饱和时由提交线程执行，避免继续积压明细。
+        return ThreadPoolUtil.newThreadPoolTaskExecutor(threadCoreSize, maxThreadSize, threadQueueCapacity,
+                30, "StorageExecutor-", (task, pool) -> {
+                    if (pool.isShutdown()) {
+                        throw new RejectedExecutionException("存储线程池已关闭");
+                    }
+                    task.run();
+                });
     }
 
     public int getThreadCoreSize() {

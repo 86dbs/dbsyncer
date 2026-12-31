@@ -127,7 +127,9 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
 
     @Override
     protected String getPartitionKey(WriterRequest request) {
-        return request.getTableName();
+        // 公共通道可能同时承载多个任务的同名表。
+        return request.getChangedOffset() != null && request.getChangedOffset().tracksCompletion()
+                ? request.getTaskId() + ":" + request.getTableName() : request.getTableName();
     }
 
     @Override
@@ -136,6 +138,7 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
             response.addData(request.getRow());
         }
         if (request.getChangedOffset() != null) {
+            response.track(request.getChangedOffset());
             response.setChangedOffset(request.getChangedOffset());
         }
         if (!response.isMerged()) {
@@ -175,8 +178,8 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
                     parseDDl(response, mapping, tableGroup);
                     tableGroupContext.update(mapping, Collections.singletonList(tableGroup));
                 }
-                if (!pickers.isEmpty() && shouldPublishOffsetRefresh()) {
-                    publishOffsetRefresh(response.getChangedOffset());
+                if (shouldPublishOffsetRefresh() && (!pickers.isEmpty() || response.getChangedOffset().tracksCompletion())) {
+                    completeBatch(response);
                 }
                 break;
             case SCAN:
@@ -185,11 +188,19 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
             case ROW:
                 pickers.forEach(picker -> distributeTableGroup(response, mapping, picker, picker.getTableGroup().getSourceTable().getColumn(), true));
                 if (shouldPublishOffsetRefresh()) {
-                    publishOffsetRefresh(response.getChangedOffset());
+                    completeBatch(response);
                 }
                 break;
             default:
                 break;
+        }
+    }
+
+    private void completeBatch(WriterResponse response) {
+        if (response.getChangedOffset().tracksCompletion()) {
+            response.complete();
+        } else {
+            publishOffsetRefresh(response.getChangedOffset());
         }
     }
 

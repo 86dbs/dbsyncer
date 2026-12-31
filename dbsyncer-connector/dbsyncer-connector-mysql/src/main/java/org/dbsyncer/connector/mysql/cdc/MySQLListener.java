@@ -19,7 +19,6 @@ import net.sf.jsqlparser.JSQLParserException;
 import net.sf.jsqlparser.statement.Statement;
 import net.sf.jsqlparser.statement.alter.Alter;
 import org.dbsyncer.common.QueueOverflowException;
-import org.dbsyncer.common.util.NumberUtil;
 import org.dbsyncer.common.util.StringUtil;
 import org.dbsyncer.connector.mysql.MySQLException;
 import org.dbsyncer.connector.mysql.binlog.BinaryLogClient;
@@ -29,6 +28,7 @@ import org.dbsyncer.sdk.constant.ConnectorConstant;
 import org.dbsyncer.sdk.constant.DatabaseConstant;
 import org.dbsyncer.sdk.listener.AbstractDatabaseListener;
 import org.dbsyncer.sdk.listener.ChangedEvent;
+import org.dbsyncer.sdk.listener.TransactionMetadataListener;
 import org.dbsyncer.sdk.listener.event.DDLChangedEvent;
 import org.dbsyncer.sdk.listener.event.RowChangedEvent;
 import org.dbsyncer.sdk.model.ChangedOffset;
@@ -43,6 +43,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Consumer;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -51,7 +52,7 @@ import java.util.stream.Stream;
  * @Version 1.0.0
  * @Date 2022-05-28 22:02
  */
-public class MySQLListener extends AbstractDatabaseListener {
+public class MySQLListener extends AbstractDatabaseListener implements TransactionMetadataListener {
 
     protected final Logger logger = LoggerFactory.getLogger(getClass());
 
@@ -60,6 +61,18 @@ public class MySQLListener extends AbstractDatabaseListener {
     protected final Map<Long, TableMapEventData> tables = new HashMap<>();
     protected BinaryLogClient client;
     private final Lock connectLock = new ReentrantLock();
+
+    private Consumer<Map<?, ?>> transactionEndHandler;
+    private boolean notUniqueCodeEvent = true;
+    private boolean transaction;
+    private final BinlogCheckpoint checkpoint = new BinlogCheckpoint();
+    private String resumeFile;
+    private long resumePosition;
+
+    @Override
+    public void setTransactionEndHandler(Consumer<Map<?, ?>> handler) {
+        this.transactionEndHandler = handler;
+    }
 
     @Override
     public void start() {
@@ -113,11 +126,29 @@ public class MySQLListener extends AbstractDatabaseListener {
 
     @Override
     public void refreshEvent(ChangedOffset offset) {
-        // 排除手动重试操作
-        if (StringUtil.isBlank(offset.getNextFileName()) && offset.getPosition() == null) {
-            return;
+        // 行位点仅用于追踪，不能当作独立恢复点。批次完成由 BinlogCheckpoint 确认。
+    }
+
+    @Override
+    public synchronized void flushEvent() {
+        String file;
+        long position;
+        synchronized (checkpoint) {
+            file = checkpoint.file();
+            position = checkpoint.position();
         }
-        refreshSnapshot(offset.getNextFileName(), (Long) offset.getPosition());
+        if (file != null && (!file.equals(snapshot.get(binlogFilenameKey))
+                || !Long.toString(position).equals(snapshot.get(binlogPositionKey)))) {
+            Map<String, String> previous = snapshot;
+            snapshot = new HashMap<>(previous);
+            refreshSnapshot(file, position);
+            try {
+                super.forceFlushEvent();
+            } catch (RuntimeException e) {
+                snapshot = previous;
+                throw e;
+            }
+        }
     }
 
     protected BinaryLogClient createBinlogClient(DatabaseConfig config) throws Exception {
@@ -151,11 +182,15 @@ public class MySQLListener extends AbstractDatabaseListener {
         client.registerLifecycleListener(new InnerLifecycleListener());
 
         client.connect();
+    }
 
-        if (!containsPos) {
-            refreshSnapshot(client.getBinlogFilename(), client.getBinlogPosition());
-            super.forceFlushEvent();
+    private void boundary(String file, long position) {
+        if (StringUtil.isBlank(file) || position < 4) {
+            return;
         }
+        resumeFile = file;
+        resumePosition = position;
+        checkpoint.boundary(file, position);
     }
 
     private void refresh(EventHeader header) {
@@ -177,23 +212,30 @@ public class MySQLListener extends AbstractDatabaseListener {
         snapshot.put(binlogPositionKey, String.valueOf(nextPosition));
     }
 
-    private void trySendEvent(ChangedEvent event) {
+    @Override
+    protected void dispatchChange(ChangedEvent event) {
+        ChangedOffset offset = event.getChangedOffset();
+        offset.onCompletion(checkpoint.register());
+        boolean submitted = false;
         try {
-            // 如果消费事件失败，重试
-            while (client.isConnected()) {
+            while (client.isConnected() && !Thread.currentThread().isInterrupted()) {
                 try {
-                    sendChangedEvent(event);
-                    break;
-                } catch (QueueOverflowException e) {
-                    try {
-                        TimeUnit.MILLISECONDS.sleep(1);
-                    } catch (InterruptedException ex) {
-                        logger.error(ex.getMessage(), ex);
-                    }
+                    super.dispatchChange(event);
+                    submitted = true;
+                    return;
+                } catch (QueueOverflowException busy) {
+                    TimeUnit.MILLISECONDS.sleep(1);
                 }
             }
-        } catch (Exception e) {
-            logger.error(e.getMessage(), e);
+            throw wrapException("Binlog 投递已中断");
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw wrapException(interrupted);
+        } finally {
+            // 未投递的事件将从上一完整边界重读，不能遗留永远无法确认的计数。
+            if (!submitted) {
+                offset.complete();
+            }
         }
     }
 
@@ -201,8 +243,15 @@ public class MySQLListener extends AbstractDatabaseListener {
 
         @Override
         public void onConnect(BinaryLogRemoteClient client) {
-            // 记录binlog增量点
-            refresh(client.getBinlogFilename(), client.getBinlogPosition());
+            transaction = false;
+            notUniqueCodeEvent = true;
+            // worker 启动前固定初始位置。文件已清理时保留原有追到最新位置的策略。
+            String file = client.getBinlogFilename();
+            long position = client.getBinlogPosition();
+            if (!file.equals(resumeFile) || position != resumePosition) {
+                boundary(file, position);
+                flushEvent();
+            }
         }
 
         @Override
@@ -213,29 +262,14 @@ public class MySQLListener extends AbstractDatabaseListener {
             if (e instanceof ServerException) {
                 ServerException serverException = (ServerException) e;
                 if (serverException.getErrorCode() == 1236) {
-                    String log = String.format("[%s]执行异常，建议重新保存驱动，再启动驱动。", client.getWorkerThreadName());
+                    String log = String.format("[%s]读取 Binlog 异常，重连时将检查请求文件是否存在。", client.getWorkerThreadName());
                     errorEvent(wrapException(log + e.getMessage()));
                     return;
                 }
             }
-            // 事件组中间失败时，客户端可能已将位点推进到 nextPosition，需落盘避免重启回到坏点
             if (BinaryLogRemoteClient.isIncompleteEventGroupFailure(e)) {
-                String snapFile = snapshot.get(binlogFilenameKey);
-                long snapPos = NumberUtil.toLong(snapshot.get(binlogPositionKey), -1L);
-                String fileName = client.getBinlogFilename();
-                long position = client.getBinlogPosition();
-                boolean advanced = position > 0 && position != snapPos;
-                refreshSnapshot(fileName, position);
-                forceFlushEvent();
-                if (advanced) {
-                    errorEvent(wrapException(String.format(
-                            "[%s]binlog位点落在事件组中间，已跳过至%s/%d（原%s/%d）。若持续告警请重置位点。原因：%s",
-                            client.getWorkerThreadName(), fileName, position, snapFile, snapPos, e.getMessage())));
-                } else {
-                    errorEvent(wrapException(String.format(
-                            "[%s]binlog位点落在事件组中间(%s/%d)，但无法解析nextPosition，请重置位点。原因：%s",
-                            client.getWorkerThreadName(), fileName, position, e.getMessage())));
-                }
+                errorEvent(wrapException("缺少 TABLE_MAP，未跳过任何行。请核对最后完整位点："
+                        + resumeFile + "/" + resumePosition + "，" + e.getMessage()));
                 return;
             }
             errorEvent(wrapException(e.getMessage()));
@@ -243,16 +277,17 @@ public class MySQLListener extends AbstractDatabaseListener {
 
         @Override
         public void onDisconnect(BinaryLogRemoteClient client) {
+            // 原通道仍保留已入队的数据。重连只回到投递完整的边界，进程重启使用持久化边界。
+            if (resumeFile != null) {
+                client.setBinlogFilename(resumeFile);
+                client.setBinlogPosition(resumePosition);
+            }
+            tables.clear();
         }
 
     }
 
     final class InnerEventListener implements BinaryLogRemoteClient.EventListener {
-
-        /**
-         * 只处理非dbs写入事件（单线程消费，不存在并发竞争）
-         */
-        private boolean notUniqueCodeEvent = true;
 
         @Override
         public void onEvent(Event event) {
@@ -260,6 +295,7 @@ public class MySQLListener extends AbstractDatabaseListener {
             EventHeader header = event.getHeader();
             if (header.getEventType() == EventType.XID) {
                 refresh(header);
+                finishTransaction(header);
                 return;
             }
 
@@ -275,7 +311,7 @@ public class MySQLListener extends AbstractDatabaseListener {
                 if (isFilterTable(data.getTableId())) {
                     data.getRows().forEach(m-> {
                         List<Object> after = Stream.of(m.getValue()).collect(Collectors.toList());
-                        trySendEvent(new RowChangedEvent(getTableName(data.getTableId()), ConnectorConstant.OPERTION_UPDATE, after, client.getBinlogFilename(), client.getBinlogPosition()));
+                        sendChangedEvent(new RowChangedEvent(getTableName(data.getTableId()), ConnectorConstant.OPERTION_UPDATE, after, client.getBinlogFilename(), client.getBinlogPosition()));
                     });
                 }
                 return;
@@ -286,7 +322,7 @@ public class MySQLListener extends AbstractDatabaseListener {
                 if (isFilterTable(data.getTableId())) {
                     data.getRows().forEach(m-> {
                         List<Object> after = Stream.of(m).collect(Collectors.toList());
-                        trySendEvent(new RowChangedEvent(getTableName(data.getTableId()), ConnectorConstant.OPERTION_INSERT, after, client.getBinlogFilename(), client.getBinlogPosition()));
+                        sendChangedEvent(new RowChangedEvent(getTableName(data.getTableId()), ConnectorConstant.OPERTION_INSERT, after, client.getBinlogFilename(), client.getBinlogPosition()));
                     });
                 }
                 return;
@@ -297,7 +333,7 @@ public class MySQLListener extends AbstractDatabaseListener {
                 if (isFilterTable(data.getTableId())) {
                     data.getRows().forEach(m-> {
                         List<Object> before = Stream.of(m).collect(Collectors.toList());
-                        trySendEvent(new RowChangedEvent(getTableName(data.getTableId()), ConnectorConstant.OPERTION_DELETE, before, client.getBinlogFilename(), client.getBinlogPosition()));
+                        sendChangedEvent(new RowChangedEvent(getTableName(data.getTableId()), ConnectorConstant.OPERTION_DELETE, before, client.getBinlogFilename(), client.getBinlogPosition()));
                     });
                 }
                 return;
@@ -305,7 +341,23 @@ public class MySQLListener extends AbstractDatabaseListener {
 
             if (EventType.QUERY == header.getEventType()) {
                 refresh(header);
-                parseDDL(event.getData());
+                QueryEventData query = event.getData();
+                String sql = query.getSql().trim();
+                if (sql.endsWith(";")) {
+                    sql = sql.substring(0, sql.length() - 1).trim();
+                }
+                if ("BEGIN".equalsIgnoreCase(sql) || "START TRANSACTION".equalsIgnoreCase(sql)) {
+                    transaction = true;
+                } else if ("COMMIT".equalsIgnoreCase(sql) || "ROLLBACK".equalsIgnoreCase(sql)) {
+                    finishTransaction(header);
+                    return;
+                } else {
+                    parseDDL(query);
+                    if (!transaction) {
+                        finish(header);
+                    }
+                }
+                notUniqueCodeEvent = true;
                 return;
             }
 
@@ -313,6 +365,22 @@ public class MySQLListener extends AbstractDatabaseListener {
             if (header.getEventType() == EventType.ROTATE) {
                 RotateEventData data = event.getData();
                 refresh(data.getBinlogFilename(), data.getBinlogPosition());
+            }
+        }
+
+        private void finishTransaction(EventHeader header) {
+            transaction = false;
+            notUniqueCodeEvent = true;
+            finish(header);
+            if (transactionEndHandler != null) {
+                transactionEndHandler.accept(tables);
+            }
+        }
+
+        private void finish(EventHeader header) {
+            long next = ((EventHeaderV4) header).getNextPosition();
+            if (next >= 4) {
+                boundary(client.getBinlogFilename(), next);
             }
         }
 
@@ -351,7 +419,7 @@ public class MySQLListener extends AbstractDatabaseListener {
             }
             databaseName = StringUtil.replace(databaseName, StringUtil.BACK_QUOTE, StringUtil.EMPTY);
             if (isFilterTable(databaseName, tableName)) {
-                trySendEvent(new DDLChangedEvent(tableName, ConnectorConstant.OPERTION_ALTER, data.getSql(), client.getBinlogFilename(), client.getBinlogPosition()));
+                sendChangedEvent(new DDLChangedEvent(tableName, ConnectorConstant.OPERTION_ALTER, data.getSql(), client.getBinlogFilename(), client.getBinlogPosition()));
             }
         }
 

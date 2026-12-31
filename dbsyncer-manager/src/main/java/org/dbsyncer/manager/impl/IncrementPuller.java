@@ -47,6 +47,7 @@ import org.dbsyncer.sdk.listener.TableMetadataProvider;
 import org.dbsyncer.sdk.model.Table;
 import org.dbsyncer.sdk.model.TableGroupQuartzCommand;
 import org.dbsyncer.sdk.spi.BufferActuatorRouterService;
+import org.dbsyncer.sdk.spi.ListenerExtensionService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.ApplicationListener;
@@ -79,6 +80,9 @@ public final class IncrementPuller extends AbstractPuller implements Application
 
     @Resource
     private BufferActuatorRouterService bufferActuatorRouter;
+
+    @Resource
+    private ListenerExtensionService listenerExtensionService;
 
     @Resource
     private ScheduledTaskService scheduledTaskService;
@@ -297,6 +301,7 @@ public final class IncrementPuller extends AbstractPuller implements Application
         if (null == listener) {
             throw new ManagerException(String.format("Unsupported listener type \"%s\".", connectorConfig.getConnectorType()));
         }
+        listenerExtensionService.configure(listener);
         ParserConsumer consumer = parserConsumer.clone();
         consumer.bind(meta.getTaskId(), routes.names, mapping.getChannelSize());
         listener.register(consumer);
@@ -345,7 +350,7 @@ public final class IncrementPuller extends AbstractPuller implements Application
     private final class Routes implements TableMetadataProvider {
         private final String taskId;
         private final boolean registered;
-        private final List<String> names = new ArrayList<>();
+        private final List<String> names = bufferActuatorRouter.requiresSourceTableNames() ? new ArrayList<>() : null;
         private final List<String> physical = new ArrayList<>();
         private final List<String> custom = new ArrayList<>();
         private final Set<String> filter = new HashSet<>();
@@ -357,7 +362,9 @@ public final class IncrementPuller extends AbstractPuller implements Application
 
         void add(Table table) {
             String name = table.getName();
-            names.add(name);
+            if (names != null) {
+                names.add(name);
+            }
             if (!filter.add(name)) {
                 return;
             }

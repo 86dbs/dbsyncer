@@ -20,7 +20,7 @@ public interface TableGroupContext {
 
     void put(Mapping mapping, List<TableGroup> tableGroups);
 
-    /** 分页注册路由，小任务在预算内预热。 */
+    /** 注册任务映射并按配置顺序提供源表路由。 */
     void register(Mapping mapping, int count, Consumer<Table> route);
 
     void update(Mapping mapping, List<TableGroup> tableGroups);

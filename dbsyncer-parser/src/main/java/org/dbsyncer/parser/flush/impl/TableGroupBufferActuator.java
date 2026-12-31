@@ -67,13 +67,18 @@ public class TableGroupBufferActuator extends GeneralBufferActuator implements T
         super.setConfig(tableGroupBufferConfig);
         super.buildQueueConfig();
         taskKey = UUIDUtil.getUUID();
+        initExecutor(tableGroupBufferConfig);
+        running = true;
+        scheduledTaskService.start(taskKey, tableGroupBufferConfig.getBufferPeriodMillisecond(), this);
+    }
+
+    /** 默认由通道管理写入线程池，共享线程池的实现可覆盖此方法和 getExecutor。 */
+    protected void initExecutor(TableGroupBufferConfig tableGroupBufferConfig) {
         int coreSize = tableGroupBufferConfig.getThreadCoreSize();
         int maxSize = tableGroupBufferConfig.getMaxThreadSize();
         int queueCapacity = tableGroupBufferConfig.getThreadQueueCapacity();
         String threadNamePrefix = "TableGroupExecutor-" + tableName + StringUtil.HORIZONTAL + tableName.hashCode() + StringUtil.HORIZONTAL;
         threadPoolTaskExecutor = ThreadPoolUtil.newThreadPoolTaskExecutor(coreSize, maxSize, queueCapacity, 30, threadNamePrefix);
-        running = true;
-        scheduledTaskService.start(taskKey, tableGroupBufferConfig.getBufferPeriodMillisecond(), this);
     }
 
     @Override

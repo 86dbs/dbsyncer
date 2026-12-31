@@ -80,7 +80,7 @@ public abstract class AbstractListener<C extends ConnectorInstance> implements L
                     break;
                 case ConnectorConstant.OPERTION_ALTER:
                     // 表结构变更事件
-                    watcher.changeEvent(event);
+                    dispatchChange(event);
                     break;
                 default:
                     break;
@@ -133,8 +133,12 @@ public abstract class AbstractListener<C extends ConnectorInstance> implements L
      */
     private void processEvent(boolean permitEvent, ChangedEvent event) {
         if (permitEvent) {
-            watcher.changeEvent(event);
+            dispatchChange(event);
         }
+    }
+
+    protected void dispatchChange(ChangedEvent event) {
+        watcher.changeEvent(event);
     }
 
     public void setDatabase(String database) {

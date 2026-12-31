@@ -9,6 +9,7 @@ import org.dbsyncer.sdk.connector.DefaultConnectorServiceContext;
 import org.dbsyncer.sdk.connector.database.Database;
 import org.dbsyncer.sdk.connector.database.DatabaseConnectorInstance;
 import org.dbsyncer.sdk.constant.ConnectorConstant;
+import org.dbsyncer.sdk.listener.event.RowChangedEvent;
 import org.dbsyncer.sdk.model.Field;
 import org.dbsyncer.sdk.model.MetaInfo;
 import org.dbsyncer.sdk.model.Table;
@@ -62,6 +63,11 @@ public abstract class AbstractDatabaseListener extends AbstractListener<Database
         }
 
         boolean processed = false;
+        if (this instanceof TransactionMetadataListener && event instanceof RowChangedEvent) {
+            // 原始事件已异步入队，自定义查询不能改写其行数据。
+            event = new RowChangedEvent(event.getSourceTableName(), event.getEvent(),
+                    new ArrayList<>(event.getChangedRow()), event.getChangedOffset().getNextFileName(), event.getChangedOffset().getPosition());
+        }
         for (DqlMapper dqlMapper : dqlMappers) {
             if (!processed) {
                 switch (event.getEvent()) {
@@ -70,6 +76,9 @@ public abstract class AbstractDatabaseListener extends AbstractListener<Database
                         try {
                             queryDqlData(dqlMapper, event.getChangedRow());
                         } catch (Exception e) {
+                            if (this instanceof TransactionMetadataListener) {
+                                throw new IllegalStateException("读取自定义 SQL 映射失败：" + dqlMapper.sqlName, e);
+                            }
                             return;
                         }
                         break;
