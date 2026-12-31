@@ -84,7 +84,6 @@ public class MySQLListener extends AbstractDatabaseListener implements Transacti
             }
             run();
         } catch (Exception e) {
-            logger.error("启动失败:{}", e.getMessage());
             throw wrapException(e);
         } finally {
             connectLock.unlock();
@@ -100,7 +99,7 @@ public class MySQLListener extends AbstractDatabaseListener implements Transacti
                 client.disconnect();
             }
         } catch (Exception e) {
-            logger.error("关闭失败:{}", e.getMessage());
+            logger.error("关闭 Binlog 监听失败，任务：{}", taskId, e);
         } finally {
             connectLock.unlock();
         }

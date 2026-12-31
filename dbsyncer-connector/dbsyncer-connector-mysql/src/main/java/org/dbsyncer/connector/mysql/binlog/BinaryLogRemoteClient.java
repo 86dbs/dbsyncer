@@ -71,10 +71,10 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.security.GeneralSecurityException;
 import java.security.cert.X509Certificate;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
-import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -250,7 +250,7 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
         try {
             closeChannel(channel);
         } catch (IOException ex) {
-            logger.warn("Failed to close channel during connect rollback: {}", ex.getMessage());
+            logger.warn("Failed to close channel during connect rollback", ex);
         }
         channel = null;
         Thread workerToStop = this.worker;
@@ -369,7 +369,7 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
             } catch (Exception e) {
                 // 不支持心跳（MySQL < 5.6、GoldenDB 等兼容库）时降级：keepalive 不再主动探测，
                 // 连接状态交由 worker 线程读取 socket 的 EOF 检测（避免 Ping 响应混入 binlog 事件流）
-                logger.warn("Failed to enable binlog heartbeat ({}), keepalive will rely on socket EOF detection", e.getMessage());
+                logger.warn("Failed to enable binlog heartbeat, keepalive will rely on socket EOF detection", e);
                 heartbeatInterval = 0;
             }
         }
@@ -718,7 +718,7 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
     }
 
     private ResultSetRowPacket[] readResultSet() throws IOException {
-        List<ResultSetRowPacket> resultSet = new LinkedList();
+        List<ResultSetRowPacket> resultSet = new ArrayList<>();
         byte[] statementResult = readPacketNoSequence();
         if (statementResult[0] == (byte) 0xFF /* error */) {
             byte[] bytes = Arrays.copyOfRange(statementResult, 1, statementResult.length);
@@ -754,7 +754,7 @@ public class BinaryLogRemoteClient implements BinaryLogClient {
             tableMapEventByTableId = new HashMap<>();
         }
 
-        IdentityHashMap eventDataDeserializers = new IdentityHashMap();
+        Map<EventType, EventDataDeserializer> eventDataDeserializers = new IdentityHashMap<>();
         if (null == eventDeserializer) {
             this.eventDeserializer = new EventDeserializer(new EventHeaderV4Deserializer(), new NullEventDataDeserializer(), eventDataDeserializers, tableMapEventByTableId);
         }

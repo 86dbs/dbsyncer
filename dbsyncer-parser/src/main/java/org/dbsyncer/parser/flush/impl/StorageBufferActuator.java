@@ -87,14 +87,8 @@ public final class StorageBufferActuator extends AbstractBufferActuator<StorageR
     }
 
     @Override
-    protected boolean shouldRetryOffer(StorageRequest request) {
-        // 已生成的明细在任务停止后仍需入队。
-        return true;
-    }
-
-    @Override
     protected void offerFailed(BlockingQueue<StorageRequest> queue, StorageRequest request) {
-        // 主动消费一轮，避免生产者与定时消费共用调度线程时互相等待。
+        // 任务停止后已生成的明细仍需入队。主动消费一轮，避免生产者与定时消费共用调度线程时互相等待。
         do {
             if (Thread.currentThread().isInterrupted()) {
                 throw new ParserException("任务明细入队被中断，分片=" + request.getTaskDetailShardId());

@@ -119,6 +119,14 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
     @Resource
     private RsaManager rsaManager;
 
+    protected TableGroupContext getTableGroupContext() {
+        return tableGroupContext;
+    }
+
+    protected SystemConfigProfile getSystemConfigProfile() {
+        return systemConfigProfile;
+    }
+
     @PostConstruct
     public void init() {
         setConfig(generalBufferConfig);
@@ -221,7 +229,9 @@ public class GeneralBufferActuator extends AbstractBufferActuator<WriterRequest,
 
     @Override
     protected void offerFailed(BlockingQueue<WriterRequest> queue, WriterRequest request) {
-        throw new QueueOverflowException("缓存队列已满");
+        if (isRunning(request)) {
+            throw new QueueOverflowException("缓存队列已满");
+        }
     }
 
     @Override

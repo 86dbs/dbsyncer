@@ -32,13 +32,6 @@ public final class TableGroupContextImpl implements TableGroupContext {
     private final Map<String, Map<String, List<TableGroupPicker>>> tasks = new ConcurrentHashMap<>();
 
     @Override
-    public void put(Mapping mapping, List<TableGroup> groups) {
-        Map<String, List<TableGroupPicker>> index = new ConcurrentHashMap<>();
-        groups.forEach(group -> add(index, mapping, group));
-        tasks.put(mapping.getId(), index);
-    }
-
-    @Override
     public void register(Mapping mapping, int count, Consumer<Table> route) {
         Map<String, List<TableGroupPicker>> index = new ConcurrentHashMap<>();
         tableGroupProfile.scanTask(mapping.getId(), count, group -> {

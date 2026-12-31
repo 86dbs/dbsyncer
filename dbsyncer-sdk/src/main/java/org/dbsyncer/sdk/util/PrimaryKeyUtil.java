@@ -6,6 +6,7 @@ package org.dbsyncer.sdk.util;
 import org.dbsyncer.common.util.CollectionUtils;
 import org.dbsyncer.common.util.NumberUtil;
 import org.dbsyncer.common.util.StringUtil;
+import org.dbsyncer.sdk.MissingPrimaryKeyException;
 import org.dbsyncer.sdk.SdkException;
 import org.dbsyncer.sdk.model.Field;
 import org.dbsyncer.sdk.model.Table;
@@ -21,16 +22,6 @@ import java.util.Set;
 import java.util.stream.Collectors;
 
 public abstract class PrimaryKeyUtil {
-
-    /** 区分缺少主键和连接、元数据读取等其他异常。 */
-    public static final class MissingPrimaryKeyException extends SdkException {
-
-        private static final long serialVersionUID = 1L;
-
-        private MissingPrimaryKeyException(String tableName) {
-            super(String.format("表 %s 缺少主键.", tableName));
-        }
-    }
 
     /**
      * 返回主键名称
